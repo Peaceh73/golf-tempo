@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react'
-import { FOLLOW_SEC, HOLD_SEC, RESET_SEC, type CycleFrame, type TempoEngine } from '../lib/audio'
+import { FOLLOW_SEC, type CycleFrame, type TempoEngine } from '../lib/audio'
 import type { Mode } from '../lib/tempo'
 import spriteUrl from '../assets/swing-sprite.webp'
+import { FINISH_SEC, TIMELINES, clamp01, framesAt } from '../lib/sprite'
 
 export type Phase = 'idle' | 'back' | 'down' | 'follow'
 
@@ -14,26 +15,7 @@ const SPRITE_Y = 12
 const BALL: [number, number] = [SPRITE_X + 176, SPRITE_Y + 357]
 const CENTER: [number, number] = [BALL[0], 190]
 const R = BALL[1] - CENTER[1]
-const FINISH_SEC = 0.25
 
-interface Timeline {
-  back: number[]
-  down: number[]
-  follow: number[]
-  /** Clock-face angle (deg, 0 = 12 o'clock, clockwise) of the top checkpoint. */
-  topAngle: number
-}
-
-const TIMELINES: Record<Mode, Timeline> = {
-  full: { back: [0, 1, 2, 3, 4], down: [4, 5, 6], follow: [6, 7], topAngle: 330 },
-  short: { back: [0, 1], down: [1, 6], follow: [6, 6], topAngle: 229 },
-}
-
-const clamp01 = (p: number) => Math.min(1, Math.max(0, p))
-const smooth = (p: number) => {
-  const s = clamp01(p)
-  return s * s * (3 - 2 * s)
-}
 const easeInOutSine = (p: number) => -(Math.cos(Math.PI * p) - 1) / 2
 const easeInQuad = (p: number) => p * p
 
@@ -49,14 +31,6 @@ function arcD(a0: number, a1: number): string {
   const large = Math.abs(a1 - a0) > 180 ? 1 : 0
   const sweep = a1 > a0 ? 1 : 0
   return `M${x0.toFixed(1)} ${y0.toFixed(1)} A${R} ${R} 0 ${large} ${sweep} ${x1.toFixed(1)} ${y1.toFixed(1)}`
-}
-
-/** Frame pair + blend for a position along a frame sequence; crossfades only near the end of each step. */
-function step(seq: number[], p: number, fadeFrom = 0.7): [number, number, number] {
-  const s = clamp01(p) * (seq.length - 1)
-  const i = Math.min(seq.length - 1, Math.floor(s))
-  const next = seq[Math.min(seq.length - 1, i + 1)]
-  return [seq[i], next, smooth((s - i - fadeFrom) / (1 - fadeFrom))]
 }
 
 interface Props {
@@ -97,6 +71,7 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       let frames: [number, number, number] = [0, 0, 0]
       let impact = 0
       let topPulse = 0
+      let startPulse = 0
       let amber = { d: '', o: 0 }
       let green = { d: '', o: 0 }
       let follow = { d: '', o: 0 }
@@ -105,14 +80,14 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
         const { t, back, down } = f
         const impactT = back + down
         topPulse = clamp01(1 - Math.abs(t - back) / 0.18)
+        startPulse = clamp01(1 - t / 0.18)
+        frames = framesAt(mode, f)
         if (t < back) {
           phase = 'back'
-          frames = step(tl.back, t / back)
           amber = { d: arcD(180, 180 + backArc * easeInOutSine(t / back)), o: 1 }
         } else if (t < impactT) {
           phase = 'down'
           const u = (t - back) / down
-          frames = step(tl.down, u)
           amber = { d: arcD(180, tl.topAngle), o: 1 - 0.7 * u }
           green = { d: arcD(tl.topAngle - backArc * easeInQuad(u), tl.topAngle), o: 1 }
         } else {
@@ -121,11 +96,6 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
           impact = clamp01(1 - ft / 0.3)
           const fade = clamp01(1 - ft / (FOLLOW_SEC + 0.15))
           const fu = clamp01(ft / FINISH_SEC)
-          if (ft < FOLLOW_SEC + HOLD_SEC) frames = step(tl.follow, fu, 0.5)
-          else {
-            const last = tl.follow[tl.follow.length - 1]
-            frames = [last, 0, smooth((ft - FOLLOW_SEC - HOLD_SEC - RESET_SEC + 0.15) / 0.15)]
-          }
           if (fade > 0) {
             amber = { d: arcD(180, tl.topAngle), o: 0.3 * fade }
             green = { d: arcD(180, tl.topAngle), o: fade }
@@ -142,7 +112,8 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       set(greenRef.current, { d: green.d, opacity: green.o })
       set(followRef.current, { d: follow.d, opacity: follow.o })
       set(impactRef.current, { r: 8 + (1 - impact) * 34, opacity: impact })
-      set(ballGlowRef.current, { opacity: 0.35 + impact * 0.65, r: 12 + impact * 10 })
+      const glow = Math.max(impact, startPulse * 0.6)
+      set(ballGlowRef.current, { opacity: 0.35 + glow * 0.65, r: 12 + glow * 10 })
       set(topRingRef.current, { r: 7 + topPulse * 9, opacity: 0.25 + topPulse * 0.75 })
       set(topDotRef.current, { opacity: 0.45 + topPulse * 0.55 })
 
@@ -159,7 +130,7 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
     }
     raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
-  }, [engine, tl])
+  }, [engine, tl, mode])
 
   const [bx, by] = BALL
   const sprite = <image href={spriteUrl} width={CELL_W * FRAMES} height={CELL_H} />

@@ -7,7 +7,7 @@ export const SOUND_OPTIONS: { id: SoundId; label: string; hint: string }[] = [
   { id: 'voice', label: 'Voice Cues', hint: '“Swing – Set – Hit”' },
 ]
 
-type Cue = 'start' | 'top' | 'impact'
+export type Cue = 'start' | 'top' | 'impact'
 
 /** Visual phase lengths after impact (seconds). */
 export const FOLLOW_SEC = 0.45
@@ -66,6 +66,10 @@ export class TempoEngine {
   volume = 0.9
   muted = false
   onFinished: (() => void) | null = null
+  /** Seconds the visuals lag the audio clock (Bluetooth output compensation). */
+  visualDelay = 0
+  /** Frozen cycle position shown instead of live playback (step/verify mode). */
+  step: CycleFrame | null = null
 
   private ensureContext() {
     if (!this.ctx) {
@@ -142,10 +146,20 @@ export class TempoEngine {
     this.playCue('impact', s + back + down)
   }
 
+  /** Plays a single cue immediately (step/verify mode). */
+  async cueNow(cue: Cue) {
+    const ctx = this.ensureContext()
+    if (ctx.state !== 'running') await ctx.resume()
+    if (this.sound === 'voice') await this.loadVoice()
+    const at = ctx.currentTime + 0.02
+    this.playCue(cue, cue === 'start' && this.sound === 'voice' ? at + (this.voice.start?.anchor ?? 0) : at)
+  }
+
   /** Current cycle position for the visual loop, or null when at address. */
   frame(): CycleFrame | null {
+    if (this.step) return this.step
     if (!this.ctx) return null
-    const now = this.now()
+    const now = this.now() - this.visualDelay
     for (let i = this.cycles.length - 1; i >= 0; i--) {
       const c = this.cycles[i]
       if (c.start <= now) {
@@ -172,7 +186,7 @@ export class TempoEngine {
 
     if (this.loopSec === null && this.cycles.length > 0) {
       const last = this.cycles[this.cycles.length - 1]
-      const end = last.start + last.total
+      const end = last.start + last.total + this.visualDelay
       if (now >= end) {
         this.running = false
         this.cancelAll()

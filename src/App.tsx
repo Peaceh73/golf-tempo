@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { SwingVisual, type Phase } from './components/SwingVisual'
+import { FINISH_SEC, framesAt } from './lib/sprite'
 import { Chip, PlayIcon, Segmented, Sheet, Slider, SpeakerIcon, StopIcon } from './components/ui'
-import { SOUND_OPTIONS, TempoEngine, type SoundId } from './lib/audio'
+import { SOUND_OPTIONS, TempoEngine, type Cue as CueId, type SoundId } from './lib/audio'
 import { usePersistentState, useWakeLock } from './lib/hooks'
 import {
   CUSTOM_LIMITS,
@@ -31,7 +32,27 @@ interface Settings {
   sound: SoundId
   volume: number
   muted: boolean
+  output: 'speaker' | 'bluetooth'
+  outputManual: boolean
+  btOffsetMs: number
 }
+
+const BT_OFFSET_LIMITS = [-50, 250] as const
+const BT_DEVICE = /bluetooth|airpods|buds|headset|hands-free|\bbt\b/i
+
+interface StepDef {
+  name: string
+  at: (back: number, down: number) => number
+  cue?: CueId
+}
+
+const STEPS: StepDef[] = [
+  { name: 'Start', at: () => 0, cue: 'start' },
+  { name: 'Halfway back', at: (b) => b / 2 },
+  { name: 'Top of backswing', at: (b) => b, cue: 'top' },
+  { name: 'Impact', at: (b, d) => b + d, cue: 'impact' },
+  { name: 'Follow-through', at: (b, d) => b + d + FINISH_SEC },
+]
 
 const DEFAULTS: Settings = {
   mode: 'full',
@@ -42,6 +63,9 @@ const DEFAULTS: Settings = {
   sound: 'beep',
   volume: 0.9,
   muted: false,
+  output: 'speaker',
+  outputManual: false,
+  btOffsetMs: 130,
 }
 
 export default function App() {
@@ -50,7 +74,8 @@ export default function App() {
   const [engine] = useState(() => new TempoEngine())
   const [running, setRunning] = useState(false)
   const [phase, setPhase] = useState<Phase>('idle')
-  const [sheet, setSheet] = useState<null | 'custom' | 'sound'>(null)
+  const [sheet, setSheet] = useState<null | 'custom' | 'sound' | 'sync'>(null)
+  const [stepIdx, setStepIdx] = useState<number | null>(null)
   const [loopOpen, setLoopOpen] = useState(false)
   const awake = useWakeLock(running)
 
@@ -73,6 +98,31 @@ export default function App() {
   useEffect(() => void engine.setSound(settings.sound), [engine, settings.sound])
   useEffect(() => engine.setVolume(settings.volume, settings.muted), [engine, settings.volume, settings.muted])
   useEffect(() => {
+    engine.visualDelay = settings.output === 'bluetooth' ? settings.btOffsetMs / 1000 : 0
+  }, [engine, settings.output, settings.btOffsetMs])
+  useEffect(() => {
+    engine.step = stepIdx === null ? null : { t: STEPS[stepIdx].at(backSec, downSec), back: backSec, down: downSec }
+  }, [engine, stepIdx, backSec, downSec])
+
+  const outputManual = settings.outputManual
+  useEffect(() => {
+    const md = navigator.mediaDevices
+    if (outputManual || !md?.enumerateDevices) return
+    const detect = async () => {
+      try {
+        const devices = await md.enumerateDevices()
+        const bt = devices.some((d) => d.kind === 'audiooutput' && BT_DEVICE.test(d.label))
+        setSettings((s) => (s.outputManual ? s : { ...s, output: bt ? 'bluetooth' : 'speaker' }))
+      } catch {
+        /* device labels unavailable */
+      }
+    }
+    detect()
+    md.addEventListener?.('devicechange', detect)
+    return () => md.removeEventListener?.('devicechange', detect)
+  }, [outputManual, setSettings])
+
+  useEffect(() => {
     engine.onFinished = () => setRunning(false)
     return () => engine.stop()
   }, [engine])
@@ -86,6 +136,18 @@ export default function App() {
       await engine.start()
     }
   }
+
+  const goStep = (i: number) => {
+    if (running) {
+      engine.stop()
+      setRunning(false)
+    }
+    setStepIdx(i)
+    const cue = STEPS[i].cue
+    if (cue) void engine.cueNow(cue)
+  }
+  const stepT = stepIdx === null ? 0 : STEPS[stepIdx].at(backSec, downSec)
+  const stepFrame = stepIdx === null ? 1 : framesAt(mode, { t: stepT, back: backSec, down: downSec })[0] + 1
 
   const selectPreset = (id: string) => update({ preset: { ...settings.preset, [mode]: id } })
   const setCustom = (c: CustomTempo) => update({ custom: { ...settings.custom, [mode]: c }, preset: { ...settings.preset, [mode]: 'custom' } })
@@ -165,6 +227,36 @@ export default function App() {
               ]}
             />
           </div>
+          <div className="flex items-center justify-center gap-2 px-3">
+            <Segmented
+              label="Audio output"
+              value={settings.output}
+              onChange={(o) => update({ output: o, outputManual: true })}
+              options={[
+                { id: 'speaker', label: 'SPEAKER' },
+                { id: 'bluetooth', label: 'BLUETOOTH' },
+              ]}
+            />
+            {settings.output === 'bluetooth' && (
+              <button
+                onClick={() => setSheet('sync')}
+                aria-label="Bluetooth sync offset"
+                className="rounded-full border border-sky-400/50 bg-sky-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 tabular-nums"
+              >
+                {settings.btOffsetMs >= 0 ? '+' : ''}
+                {settings.btOffsetMs}ms
+              </button>
+            )}
+            <button
+              onClick={() => (stepIdx === null ? goStep(0) : setStepIdx(null))}
+              aria-pressed={stepIdx !== null}
+              className={`rounded-full border px-2.5 py-1.5 text-[11px] font-semibold tracking-wide whitespace-nowrap ${
+                stepIdx !== null ? 'border-amber bg-amber/15 text-amber' : 'border-line bg-panel-2 text-slate-300'
+              }`}
+            >
+              STEP TEST
+            </button>
+          </div>
           <div className="no-scrollbar overflow-x-auto px-3">
             <div className="mx-auto flex w-max items-center gap-1.5">
             {PRESETS[mode].map((p, i) => (
@@ -191,6 +283,20 @@ export default function App() {
 
         {/* Playback bar */}
         <footer className="border-t border-line/80 bg-panel-2/60 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+10px)]">
+          {stepIdx !== null ? (
+            <StepPanel
+              idx={stepIdx}
+              t={stepT}
+              frame={stepFrame}
+              tempo={tempo}
+              cue={STEPS[stepIdx].cue}
+              onPrev={() => goStep((stepIdx + STEPS.length - 1) % STEPS.length)}
+              onNext={() => goStep((stepIdx + 1) % STEPS.length)}
+              onReplay={() => STEPS[stepIdx].cue && void engine.cueNow(STEPS[stepIdx].cue!)}
+              onClose={() => setStepIdx(null)}
+            />
+          ) : (
+          <>
           <div className="flex items-center justify-between gap-3">
             <div className="relative w-[84px] shrink-0">
               <button
@@ -258,7 +364,40 @@ export default function App() {
             <span className="h-px w-8 border-t border-dashed border-slate-600" />
             <Cue color="bg-neon" active={phase === 'follow'} label={`IMPACT (${fmtSec(backSec + downSec)})`} />
           </div>
+          </>
+          )}
         </footer>
+
+        <Sheet open={sheet === 'sync'} onClose={() => setSheet(null)} title="Bluetooth sync">
+          <div className="space-y-4">
+            <Slider
+              label="Visual delay"
+              value={settings.btOffsetMs}
+              min={BT_OFFSET_LIMITS[0]}
+              max={BT_OFFSET_LIMITS[1]}
+              onChange={(v) => update({ btOffsetMs: v })}
+              right={`${settings.btOffsetMs >= 0 ? '+' : ''}${settings.btOffsetMs} ms`}
+            />
+            <div className="flex gap-2">
+              <button
+                onClick={() => update({ btOffsetMs: 130 })}
+                className="flex-1 rounded-full border border-line bg-panel-2 py-2.5 text-sm font-semibold text-slate-200"
+              >
+                Reset to +130 ms
+              </button>
+              <button
+                onClick={() => engine.preview()}
+                disabled={running}
+                className="flex-1 rounded-full border border-neon/60 bg-emerald/10 py-2.5 text-sm font-semibold text-neon disabled:opacity-40"
+              >
+                Preview cues
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-500">
+              Wireless earbuds play sound late. This delays the golfer and dots so they line up with what you hear. Start a loop and adjust until the impact flash and the impact tone feel simultaneous.
+            </p>
+          </div>
+        </Sheet>
 
         <Sheet open={sheet === 'custom'} onClose={() => setSheet(null)} title={`Custom ${mode === 'full' ? 'full swing' : 'short game'}`}>
           <div className="space-y-5">
@@ -354,6 +493,65 @@ export default function App() {
           </div>
         </Sheet>
       </main>
+    </div>
+  )
+}
+
+function StepPanel({
+  idx,
+  t,
+  frame,
+  tempo,
+  cue,
+  onPrev,
+  onNext,
+  onReplay,
+  onClose,
+}: {
+  idx: number
+  t: number
+  frame: number
+  tempo: Tempo
+  cue?: CueId
+  onPrev: () => void
+  onNext: () => void
+  onReplay: () => void
+  onClose: () => void
+}) {
+  const cueLabel = { start: 'Tone 1', top: 'Tone 2', impact: 'Tone 3' }
+  return (
+    <div className="space-y-2.5" aria-live="polite">
+      <div className="flex items-center justify-between text-[11px] font-semibold tracking-wider text-slate-400">
+        <span>
+          VERIFY SYNC · {tempo.back}/{tempo.down} · STEP {idx + 1}/{STEPS.length}
+        </span>
+        <button onClick={onClose} className="rounded-full px-2 py-0.5 text-neon hover:bg-slate-800">
+          EXIT
+        </button>
+      </div>
+      <div className="flex items-baseline justify-between rounded-2xl border border-line bg-panel px-4 py-2.5">
+        <div>
+          <div className="text-sm font-bold text-slate-100">{STEPS[idx].name}</div>
+          <div className="text-[11px] text-slate-400">{cue ? `${cueLabel[cue]} played` : 'No tone'}</div>
+        </div>
+        <div className="text-right tabular-nums">
+          <div className="font-mono text-lg font-bold text-amber">{t.toFixed(3)}s</div>
+          <div className="text-[11px] text-slate-400">
+            {Math.round(t * 1000)} ms · Frame {frame}/8
+          </div>
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <button onClick={onPrev} className="flex-1 rounded-full border border-line bg-panel py-2.5 text-sm font-semibold text-slate-200">
+          ◀ Prev
+        </button>
+        <button onClick={onReplay} disabled={!cue} className="flex-1 rounded-full border border-line bg-panel py-2.5 text-sm font-semibold text-slate-200 disabled:opacity-40">
+          ♪ Replay
+        </button>
+        <button onClick={onNext} className="flex-[1.4] rounded-full bg-gradient-to-b from-[#34d399] to-neon py-2.5 text-sm font-extrabold text-slate-950">
+          {idx === STEPS.length - 1 ? 'Reset ↺' : 'Next ▶'}
+        </button>
+      </div>
     </div>
   )
 }
