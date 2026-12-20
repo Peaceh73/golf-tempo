@@ -30,7 +30,6 @@ const GEOMETRY: Record<Mode, Geometry> = {
 }
 
 const SHOULDER: [number, number] = [152, 142]
-const FAR_SHOULDER: [number, number] = [166, 140]
 const UPPER_ARM = 50
 const FOREARM = 52
 const DEG = 180 / Math.PI
@@ -254,14 +253,10 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       <path ref={backRef} d={g.back} fill="none" stroke="none" />
       <path ref={followRef} d={g.follow} fill="none" stroke="url(#followArc)" strokeWidth="2.5" strokeLinecap="round" />
       {mode === 'full' ? (
-        <>
-          <path d="M46 256 C40 196 62 128 104 84" fill="none" stroke="url(#amberArc)" strokeWidth="3" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
-          <path d="M34 268 C60 330 140 370 226 362" fill="none" stroke="url(#greyArc)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#greyHead)" />
-        </>
+      <path d="M46 256 C40 196 62 128 104 84" fill="none" stroke="url(#amberArc)" strokeWidth="3" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
+      <path d="M34 268 C60 330 140 370 226 362" fill="none" stroke="url(#greyArc)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#greyHead)" />
       ) : (
-        <>
-          <path d="M190 392 C130 392 86 344 72 288" fill="none" stroke="url(#amberArcShort)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
-        </>
+      <path d="M190 392 C130 392 86 344 72 288" fill="none" stroke="url(#amberArcShort)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
       )}
       <path d={g.down} fill="none" stroke="#22C55E" strokeOpacity="0.35" strokeWidth="9" strokeLinecap="round" filter="url(#softGlow)" />
       <path ref={downRef} d={g.down} fill="none" stroke="#22C55E" strokeWidth="2.75" strokeLinecap="round" filter="url(#glow)" />
@@ -292,22 +287,14 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
 
 const OUTLINE = '#A3B1C4'
 const FILL = '#1A2430'
-const FILL_DARK = '#141C26'
 const DETAIL = '#566679'
 
 function AddressArmsAndClub({ ball: [bx, by] }: { ball: [number, number] }) {
   const [hx, hy] = HANDS
   const [ex, ey] = elbowFor(SHOULDER[0], SHOULDER[1], hx, hy)
-  const [fex, fey] = elbowFor(FAR_SHOULDER[0], FAR_SHOULDER[1], hx, hy)
   const ang = Math.atan2(by - hy, bx - hx) * DEG
   return (
     <g>
-      <g transform={boneT(FAR_SHOULDER[0], FAR_SHOULDER[1], fex, fey)}>
-        <UpperArm far />
-      </g>
-      <g transform={boneT(fex, fey, hx, hy)}>
-        <Forearm far />
-      </g>
       <line x1={hx} y1={hy} x2={bx} y2={by} stroke="#CBD5E1" strokeWidth="2" strokeLinecap="round" />
       <line x1={hx} y1={hy} x2={hx + (bx - hx) * 0.22} y2={hy + (by - hy) * 0.22} stroke="#334155" strokeWidth="4" strokeLinecap="round" />
       <path d="M-3 -2 L3 -2 L5 9 Q0 12 -6 9 Z" transform={`translate(${bx} ${by}) rotate(${ang - 90})`} fill="#E2E8F0" stroke="#64748B" strokeWidth="0.8" />
@@ -321,70 +308,43 @@ function AddressArmsAndClub({ ball: [bx, by] }: { ball: [number, number] }) {
   )
 }
 
-function UpperArm({ far = false }: { far?: boolean }) {
-  const stroke = far ? '#5B6B80' : OUTLINE
-  const fill = far ? FILL_DARK : FILL
+function UpperArm() {
   return (
     <g strokeLinejoin="round" strokeLinecap="round">
-      <path d={`M-6.5 24 L-6 ${UPPER_ARM - 1} A6 6 0 0 0 6 ${UPPER_ARM - 1} L6.5 24 Z`} fill={fill} stroke={stroke} strokeWidth="1.2" />
-      <path d="M-10 -5 C-11.5 8 -10.5 19 -9 29 Q0 32 9 29 C10.5 19 11.5 8 10 -5 C4 -10 -4 -10 -10 -5 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
-      {!far && (
-        <>
-          <path d="M-7.5 26 Q0 28.5 7.5 26" fill="none" stroke={DETAIL} strokeWidth="0.9" />
-          <path d="M-3 6 C-2 14 -2 20 -3 25" fill="none" stroke={DETAIL} strokeWidth="0.8" />
-        </>
-      )}
+      <path d={`M-6.5 24 L-6 ${UPPER_ARM - 1} A6 6 0 0 0 6 ${UPPER_ARM - 1} L6.5 24 Z`} fill={FILL} stroke={OUTLINE} strokeWidth="1.2" />
+      <path d="M-10 -5 C-11.5 8 -10.5 19 -9 29 Q0 32 9 29 C10.5 19 11.5 8 10 -5 C4 -10 -4 -10 -10 -5 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.3" />
+      <path d="M-7.5 26 Q0 28.5 7.5 26" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+      <path d="M-3 6 C-2 14 -2 20 -3 25" fill="none" stroke={DETAIL} strokeWidth="0.8" />
     </g>
   )
 }
 
-function Forearm({ far = false }: { far?: boolean }) {
-  const stroke = far ? '#5B6B80' : OUTLINE
-  const fill = far ? FILL_DARK : FILL
+function Forearm() {
   return (
     <g strokeLinejoin="round" strokeLinecap="round">
-      <path d={`M-6 0 A6 6 0 0 1 6 0 L4.8 ${FOREARM - 12} L-4.8 ${FOREARM - 12} Z`} fill={fill} stroke={stroke} strokeWidth="1.2" />
+      <path d={`M-6 0 A6 6 0 0 1 6 0 L4.8 ${FOREARM - 12} L-4.8 ${FOREARM - 12} Z`} fill={FILL} stroke={OUTLINE} strokeWidth="1.2" />
       <path
         d={`M-6.5 ${FOREARM - 15} C-8 ${FOREARM - 7} -6.5 ${FOREARM + 2} 0 ${FOREARM + 5} C6.5 ${FOREARM + 2} 8 ${FOREARM - 7} 6.5 ${FOREARM - 15} Z`}
-        fill={far ? FILL_DARK : '#253141'}
-        stroke={stroke}
+        fill="#253141"
+        stroke={OUTLINE}
         strokeWidth="1.2"
       />
-      {!far && (
-        <path d={`M-5 ${FOREARM - 8} Q0 ${FOREARM - 6} 5 ${FOREARM - 8} M-4.5 ${FOREARM - 2.5} Q0 ${FOREARM - 0.5} 4.5 ${FOREARM - 2.5}`} fill="none" stroke={DETAIL} strokeWidth="0.8" />
-      )}
+      <path d={`M-5 ${FOREARM - 8} Q0 ${FOREARM - 6} 5 ${FOREARM - 8} M-4.5 ${FOREARM - 2.5} Q0 ${FOREARM - 0.5} 4.5 ${FOREARM - 2.5}`} fill="none" stroke={DETAIL} strokeWidth="0.8" />
     </g>
   )
 }
 
-function Leg({ far = false }: { far?: boolean }) {
-  const stroke = far ? '#64748B' : OUTLINE
-  const fill = far ? FILL_DARK : FILL
+function Leg() {
   return (
     <g>
-      <path d="M88 207 C80 222 81 239 91 252 C101 264 112 272 118 283 C114 302 114 326 119 350 L146 350 C146 326 149 302 152 278 C154 256 151 236 147 220 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
-      <path d="M113 348 L147 348 C150 354 157 359 166 362 C176 365 180 371 176 375 C173 377 168 378 160 378 L112 378 C106 378 103 374 104 368 C105 360 108 352 113 348 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
-      {!far && (
-        <>
-          <path d="M133 226 C140 244 144 260 146 276" fill="none" stroke={DETAIL} strokeWidth="0.9" />
-          <path d="M122 276 C131 280 141 281 151 278" fill="none" stroke={DETAIL} strokeWidth="0.9" />
-          <path d="M100 246 C108 252 114 258 118 266" fill="none" stroke={DETAIL} strokeWidth="0.8" />
-          <path d="M131 300 C133 318 134 332 133 346" fill="none" stroke={DETAIL} strokeWidth="0.8" />
-          <path d="M105 372 L176 372" stroke={DETAIL} strokeWidth="0.9" />
-          <path d="M146 352 C150 358 156 360 160 362" fill="none" stroke={DETAIL} strokeWidth="0.8" />
-        </>
-      )}
-    </g>
-  )
-}
-
-function FarLeg() {
-  return (
-    <g strokeLinejoin="round" strokeLinecap="round">
-      <path d="M138 214 C150 234 160 254 166 276 C164 300 162 322 162 344 L175 345 C177 322 180 300 180 276 C178 252 168 230 154 212 Z" fill={FILL_DARK} stroke={OUTLINE} strokeOpacity="0.75" strokeWidth="1.2" />
-      <path d="M160 270 C166 272 172 274 178 273" fill="none" stroke={DETAIL} strokeWidth="0.8" />
-      <path d="M158 343 L175 344 C179 350 186 353 194 355 C202 357 204 364 199 366 L162 366 C156 366 153 361 154 355 C155 349 156 345 158 343 Z" fill={FILL_DARK} stroke={OUTLINE} strokeOpacity="0.75" strokeWidth="1.2" />
-      <path d="M156 360 L201 360" stroke={DETAIL} strokeWidth="0.8" />
+      <path d="M88 207 C80 222 81 239 91 252 C101 264 112 272 118 283 C114 302 114 326 119 350 L146 350 C146 326 149 302 152 278 C154 256 151 236 147 220 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.3" />
+      <path d="M113 348 L147 348 C150 354 157 359 166 362 C176 365 180 371 176 375 C173 377 168 378 160 378 L112 378 C106 378 103 374 104 368 C105 360 108 352 113 348 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.3" />
+      <path d="M133 226 C140 244 144 260 146 276" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+      <path d="M122 276 C131 280 141 281 151 278" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+      <path d="M100 246 C108 252 114 258 118 266" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+      <path d="M131 300 C133 318 134 332 133 346" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+      <path d="M105 372 L176 372" stroke={DETAIL} strokeWidth="0.9" />
+      <path d="M146 352 C150 358 156 360 160 362" fill="none" stroke={DETAIL} strokeWidth="0.8" />
     </g>
   )
 }
@@ -392,7 +352,6 @@ function FarLeg() {
 function Golfer() {
   return (
     <g strokeLinejoin="round" strokeLinecap="round">
-      <FarLeg />
       <Leg />
       {/* neck */}
       <path d="M174 128 L171 142 L188 142 L190 130 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.2" />
