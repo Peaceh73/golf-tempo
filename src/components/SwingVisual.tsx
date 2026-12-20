@@ -8,32 +8,63 @@ interface Geometry {
   back: string
   down: string
   follow: string
+  /** Hand (grip) paths, traversed at the same progress as the club-head paths. */
+  hands: { back: string; down: string; follow: string }
   ball: [number, number]
   top: [number, number]
 }
 
 const GEOMETRY: Record<Mode, Geometry> = {
   full: {
-    back: 'M258 350 C168 398 22 330 40 196 C46 134 76 86 118 66',
+    back: 'M258 350 C200 330 110 290 60 236 C30 196 62 100 118 66',
     down: 'M118 66 C130 130 158 200 258 350',
     follow: 'M258 350 C300 364 332 250 304 152 C290 102 258 66 226 50',
+    hands: {
+      back: 'M171 242 C152 238 124 216 116 184 C110 152 120 116 136 98',
+      down: 'M136 98 C132 140 146 204 171 242',
+      follow: 'M171 242 C200 236 214 196 204 158 C196 128 174 104 150 94',
+    },
     ball: [258, 350],
     top: [118, 66],
   },
   short: {
     back: 'M258 350 C200 384 100 330 66 262',
     down: 'M66 262 C110 320 190 340 258 350',
-    follow: 'M258 350 C296 362 330 330 340 272',
+    follow: 'M258 350 C288 354 314 338 328 312',
+    hands: {
+      back: 'M171 242 C164 242 156 240 148 234',
+      down: 'M148 234 C156 240 164 243 171 242',
+      follow: 'M171 242 C180 243 190 241 198 236',
+    },
     ball: [258, 350],
     top: [66, 262],
   },
 }
 
 const SHOULDER: [number, number] = [152, 142]
-const ADDRESS_HAND: [number, number] = [171, 242]
-const ARM_LEN = Math.hypot(ADDRESS_HAND[0] - SHOULDER[0], ADDRESS_HAND[1] - SHOULDER[1])
-const ARM_MIN = 70
+const FAR_SHOULDER: [number, number] = [166, 140]
+const UPPER_ARM = 50
+const FOREARM = 52
 const DEG = 180 / Math.PI
+
+/** Two-bone IK: elbow position for a shoulder→hand reach, bending downward. */
+function elbowFor(sx: number, sy: number, hx: number, hy: number): [number, number] {
+  const dx = hx - sx
+  const dy = hy - sy
+  const d = Math.min(UPPER_ARM + FOREARM - 0.01, Math.max(1, Math.hypot(dx, dy)))
+  const a = (UPPER_ARM * UPPER_ARM - FOREARM * FOREARM + d * d) / (2 * d)
+  const h = Math.sqrt(Math.max(0, UPPER_ARM * UPPER_ARM - a * a))
+  const ux = dx / d
+  const uy = dy / d
+  const mx = sx + ux * a
+  const my = sy + uy * a
+  const e1: [number, number] = [mx - uy * h, my + ux * h]
+  const e2: [number, number] = [mx + uy * h, my - ux * h]
+  return e1[1] >= e2[1] ? e1 : e2
+}
+
+const boneT = (x1: number, y1: number, x2: number, y2: number) =>
+  `translate(${x1} ${y1}) rotate(${Math.atan2(y2 - y1, x2 - x1) * DEG - 90})`
 
 const easeInOutSine = (p: number) => -(Math.cos(Math.PI * p) - 1) / 2
 const easeInQuad = (p: number) => p * p
@@ -50,13 +81,18 @@ interface Props {
 export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   const g = GEOMETRY[mode]
   const backRef = useRef<SVGPathElement>(null)
+  const hBackRef = useRef<SVGPathElement>(null)
+  const hDownRef = useRef<SVGPathElement>(null)
+  const hFollowRef = useRef<SVGPathElement>(null)
   const downRef = useRef<SVGPathElement>(null)
   const followRef = useRef<SVGPathElement>(null)
   const trailRef = useRef<SVGPathElement>(null)
   const dotRef = useRef<SVGGElement>(null)
   const dotCoreRef = useRef<SVGCircleElement>(null)
-  const armFarRef = useRef<SVGGElement>(null)
-  const armRef = useRef<SVGGElement>(null)
+  const farUpperRef = useRef<SVGGElement>(null)
+  const farForeRef = useRef<SVGGElement>(null)
+  const upperRef = useRef<SVGGElement>(null)
+  const foreRef = useRef<SVGGElement>(null)
   const shaftRef = useRef<SVGLineElement>(null)
   const gripRef = useRef<SVGLineElement>(null)
   const headRef = useRef<SVGPathElement>(null)
@@ -71,6 +107,8 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   useEffect(() => {
     const paths = { back: backRef.current!, down: downRef.current!, follow: followRef.current! }
     const lens = { back: paths.back.getTotalLength(), down: paths.down.getTotalLength(), follow: paths.follow.getTotalLength() }
+    const hPaths = { back: hBackRef.current!, down: hDownRef.current!, follow: hFollowRef.current! }
+    const hLens = { back: hPaths.back.getTotalLength(), down: hPaths.down.getTotalLength(), follow: hPaths.follow.getTotalLength() }
     let raf = 0
     let lastPhase: Phase | null = null
     let lastTrail = ''
@@ -149,21 +187,15 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
         set(trailRef.current, { opacity: 0 })
       }
 
-      const [bx, by] = g.ball
-      const ballDist = Math.hypot(bx - SHOULDER[0], by - SHOULDER[1])
-      const armOffset =
-        Math.atan2(ADDRESS_HAND[1] - SHOULDER[1], ADDRESS_HAND[0] - SHOULDER[0]) -
-        Math.atan2(by - SHOULDER[1], bx - SHOULDER[0])
-      const dx = x - SHOULDER[0]
-      const dy = y - SHOULDER[1]
-      const dist = Math.hypot(dx, dy) || 1
-      const armLen = Math.min(ARM_LEN, Math.max(ARM_MIN, (dist * ARM_LEN) / ballDist))
-      const armAng = Math.atan2(dy, dx) + armOffset
-      const hx = SHOULDER[0] + Math.cos(armAng) * armLen
-      const hy = SHOULDER[1] + Math.sin(armAng) * armLen
-      const armT = `translate(${SHOULDER[0]} ${SHOULDER[1]}) rotate(${armAng * DEG - 90}) scale(1 ${armLen / ARM_LEN})`
-      set(armRef.current, { transform: armT })
-      set(armFarRef.current, { transform: `translate(6 -3) ${armT}` })
+      const hp = hPaths[key].getPointAtLength(u * hLens[key])
+      const hx = hp.x
+      const hy = hp.y
+      const [ex, ey] = elbowFor(SHOULDER[0], SHOULDER[1], hx, hy)
+      set(upperRef.current, { transform: boneT(SHOULDER[0], SHOULDER[1], ex, ey) })
+      set(foreRef.current, { transform: boneT(ex, ey, hx, hy) })
+      const [fex, fey] = elbowFor(FAR_SHOULDER[0], FAR_SHOULDER[1], hx, hy)
+      set(farUpperRef.current, { transform: boneT(FAR_SHOULDER[0], FAR_SHOULDER[1], fex, fey) })
+      set(farForeRef.current, { transform: boneT(fex, fey, hx, hy) })
       set(shaftRef.current, { x1: hx, y1: hy, x2: x, y2: y })
       const gx = hx + (x - hx) * 0.22
       const gy = hy + (y - hy) * 0.22
@@ -191,7 +223,7 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
     }
     raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
-  }, [engine, trailD, g.ball])
+  }, [engine, trailD])
 
   const [bx, by] = g.ball
   const [tx, ty] = g.top
@@ -257,6 +289,9 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
 
       {/* Swing plane guides */}
       <path ref={backRef} d={g.back} fill="none" stroke="none" />
+      <path ref={hBackRef} d={g.hands.back} fill="none" stroke="none" />
+      <path ref={hDownRef} d={g.hands.down} fill="none" stroke="none" />
+      <path ref={hFollowRef} d={g.hands.follow} fill="none" stroke="none" />
       <path ref={followRef} d={g.follow} fill="none" stroke="url(#followArc)" strokeWidth="2.5" strokeLinecap="round" />
       {mode === 'full' ? (
         <>
@@ -275,14 +310,20 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       <Golfer />
 
       {/* Arms + club (animated) */}
-      <g ref={armFarRef} opacity="0.75">
-        <Arm far />
+      <g ref={farUpperRef}>
+        <UpperArm far />
+      </g>
+      <g ref={farForeRef}>
+        <Forearm far />
       </g>
       <line ref={shaftRef} stroke="#CBD5E1" strokeWidth="2" strokeLinecap="round" />
       <line ref={gripRef} stroke="#334155" strokeWidth="4" strokeLinecap="round" />
       <path ref={headRef} d="M-3 -2 L3 -2 L5 9 Q0 12 -6 9 Z" fill="#E2E8F0" stroke="#64748B" strokeWidth="0.8" />
-      <g ref={armRef}>
-        <Arm />
+      <g ref={upperRef}>
+        <UpperArm />
+      </g>
+      <g ref={foreRef}>
+        <Forearm />
       </g>
       <GolferHead />
 
@@ -308,22 +349,38 @@ const FILL = '#1A2430'
 const FILL_DARK = '#141C26'
 const DETAIL = '#566679'
 
-function Arm({ far = false }: { far?: boolean }) {
-  const stroke = far ? '#64748B' : OUTLINE
+function UpperArm({ far = false }: { far?: boolean }) {
+  const stroke = far ? '#5B6B80' : OUTLINE
   const fill = far ? FILL_DARK : FILL
   return (
     <g strokeLinejoin="round" strokeLinecap="round">
-      <path d="M-6.5 28 C-6.5 50 -5.5 70 -4.8 90 L4.8 90 C5.5 70 6.5 50 6.5 28 Z" fill={fill} stroke={stroke} strokeWidth="1.2" />
-      <path d="M-10 -4 C-11.5 10 -10.5 22 -9 33 Q0 36 9 33 C10.5 22 11.5 10 10 -4 C4 -9 -4 -9 -10 -4 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
+      <path d={`M-6.5 24 L-6 ${UPPER_ARM - 1} A6 6 0 0 0 6 ${UPPER_ARM - 1} L6.5 24 Z`} fill={fill} stroke={stroke} strokeWidth="1.2" />
+      <path d="M-10 -5 C-11.5 8 -10.5 19 -9 29 Q0 32 9 29 C10.5 19 11.5 8 10 -5 C4 -10 -4 -10 -10 -5 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
       {!far && (
         <>
-          <path d="M-8 30 Q0 32.5 8 30" fill="none" stroke={DETAIL} strokeWidth="0.9" />
-          <path d="M-3 8 C-2 16 -2 22 -3 28" fill="none" stroke={DETAIL} strokeWidth="0.8" />
-          <path d="M-4.5 58 Q0 60 4.5 58" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+          <path d="M-7.5 26 Q0 28.5 7.5 26" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+          <path d="M-3 6 C-2 14 -2 20 -3 25" fill="none" stroke={DETAIL} strokeWidth="0.8" />
         </>
       )}
-      <path d="M-6.5 86 C-8 94 -6.5 103 0 106 C6.5 103 8 94 6.5 86 Z" fill={far ? FILL_DARK : '#253141'} stroke={stroke} strokeWidth="1.2" />
-      {!far && <path d="M-5 93 Q0 95 5 93 M-4.5 98.5 Q0 100.5 4.5 98.5" fill="none" stroke={DETAIL} strokeWidth="0.8" />}
+    </g>
+  )
+}
+
+function Forearm({ far = false }: { far?: boolean }) {
+  const stroke = far ? '#5B6B80' : OUTLINE
+  const fill = far ? FILL_DARK : FILL
+  return (
+    <g strokeLinejoin="round" strokeLinecap="round">
+      <path d={`M-6 0 A6 6 0 0 1 6 0 L4.8 ${FOREARM - 12} L-4.8 ${FOREARM - 12} Z`} fill={fill} stroke={stroke} strokeWidth="1.2" />
+      <path
+        d={`M-6.5 ${FOREARM - 15} C-8 ${FOREARM - 7} -6.5 ${FOREARM + 2} 0 ${FOREARM + 5} C6.5 ${FOREARM + 2} 8 ${FOREARM - 7} 6.5 ${FOREARM - 15} Z`}
+        fill={far ? FILL_DARK : '#253141'}
+        stroke={stroke}
+        strokeWidth="1.2"
+      />
+      {!far && (
+        <path d={`M-5 ${FOREARM - 8} Q0 ${FOREARM - 6} 5 ${FOREARM - 8} M-4.5 ${FOREARM - 2.5} Q0 ${FOREARM - 0.5} 4.5 ${FOREARM - 2.5}`} fill="none" stroke={DETAIL} strokeWidth="0.8" />
+      )}
     </g>
   )
 }
@@ -349,12 +406,21 @@ function Leg({ far = false }: { far?: boolean }) {
   )
 }
 
+function FarLeg() {
+  return (
+    <g strokeLinejoin="round" strokeLinecap="round">
+      <path d="M138 214 C150 234 160 254 166 276 C164 300 162 322 162 344 L175 345 C177 322 180 300 180 276 C178 252 168 230 154 212 Z" fill={FILL_DARK} stroke={OUTLINE} strokeOpacity="0.75" strokeWidth="1.2" />
+      <path d="M160 270 C166 272 172 274 178 273" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+      <path d="M158 343 L175 344 C179 350 186 353 194 355 C202 357 204 364 199 366 L162 366 C156 366 153 361 154 355 C155 349 156 345 158 343 Z" fill={FILL_DARK} stroke={OUTLINE} strokeOpacity="0.75" strokeWidth="1.2" />
+      <path d="M156 360 L201 360" stroke={DETAIL} strokeWidth="0.8" />
+    </g>
+  )
+}
+
 function Golfer() {
   return (
     <g strokeLinejoin="round" strokeLinecap="round">
-      <g transform="translate(16 -5)">
-        <Leg far />
-      </g>
+      <FarLeg />
       <Leg />
       {/* neck */}
       <path d="M174 128 L171 142 L188 142 L190 130 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.2" />
