@@ -10,7 +10,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'voice/*.wav'],
+      includeAssets: ['favicon.png', 'apple-touch-icon.png', 'voice/*.wav'],
       manifest: {
         name: 'Golf Tempo',
         short_name: 'Golf Tempo',
