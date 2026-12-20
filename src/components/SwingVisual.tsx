@@ -2,14 +2,11 @@ import { useEffect, useRef } from 'react'
 import { FOLLOW_SEC, type CycleFrame, type TempoEngine } from '../lib/audio'
 import type { Mode } from '../lib/tempo'
 import spriteUrl from '../assets/swing-sprite.webp'
-import { FINISH_SEC, TIMELINES, clamp01, framesAt } from '../lib/sprite'
+import { CELL_H, CELL_W, FINISH_SEC, FRAMES, TIMELINES, clamp01, framesAt } from '../lib/sprite'
 
 export type Phase = 'idle' | 'back' | 'down' | 'follow'
 
 /** Sprite strip: 8 aligned frames, 336×378 each (1 Address … 5 Top … 7 Impact, 8 Finish). */
-const CELL_W = 336
-const CELL_H = 378
-const FRAMES = 8
 const SPRITE_X = 22
 const SPRITE_Y = 12
 const BALL: [number, number] = [SPRITE_X + 176, SPRITE_Y + 357]

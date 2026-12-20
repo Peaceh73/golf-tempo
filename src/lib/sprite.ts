@@ -1,6 +1,11 @@
 import { FOLLOW_SEC, HOLD_SEC, RESET_SEC, type CycleFrame } from './audio'
 import type { Mode } from './tempo'
 
+/** Sprite strip geometry (eight cells side by side). */
+export const CELL_W = 336
+export const CELL_H = 378
+export const FRAMES = 8
+
 /** Seconds from impact to the finish frame. */
 export const FINISH_SEC = 0.25
 
@@ -39,4 +44,9 @@ export function framesAt(mode: Mode, { t, back, down }: CycleFrame): [number, nu
   const ft = t - back - down
   if (ft < FOLLOW_SEC + HOLD_SEC) return step(tl.follow, ft / FINISH_SEC, 0.5)
   return [tl.follow[tl.follow.length - 1], 0, smooth((ft - FOLLOW_SEC - HOLD_SEC - RESET_SEC + 0.15) / 0.15)]
+}
+
+/** Sprite frame index (0-based) at which each frame first shows, as seconds from the start tone. */
+export function frameOnsets(back: number, down: number): number[] {
+  return [0, back / 4, back / 2, (3 * back) / 4, back, back + down / 2, back + down, back + down + FINISH_SEC]
 }

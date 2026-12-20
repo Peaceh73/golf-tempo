@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
+import { AnalyzeView } from './components/AnalyzeView'
+import { SimMicPanel } from './components/SimMic'
 import { SwingVisual, type Phase } from './components/SwingVisual'
 import { FINISH_SEC, framesAt } from './lib/sprite'
 import { Chip, PlayIcon, Segmented, Sheet, Slider, SpeakerIcon, StopIcon } from './components/ui'
@@ -76,6 +78,8 @@ export default function App() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [sheet, setSheet] = useState<null | 'custom' | 'sound' | 'sync'>(null)
   const [stepIdx, setStepIdx] = useState<number | null>(null)
+  const [micOpen, setMicOpen] = useState(false)
+  const [tab, setTab] = useState<'train' | 'analyze'>('train')
   const [loopOpen, setLoopOpen] = useState(false)
   const awake = useWakeLock(running)
 
@@ -101,8 +105,9 @@ export default function App() {
     engine.visualDelay = settings.output === 'bluetooth' ? settings.btOffsetMs / 1000 : 0
   }, [engine, settings.output, settings.btOffsetMs])
   useEffect(() => {
-    engine.step = stepIdx === null ? null : { t: STEPS[stepIdx].at(backSec, downSec), back: backSec, down: downSec }
-  }, [engine, stepIdx, backSec, downSec])
+    const t = stepIdx !== null ? STEPS[stepIdx].at(backSec, downSec) : micOpen ? backSec + downSec : null
+    engine.step = t === null ? null : { t, back: backSec, down: downSec }
+  }, [engine, stepIdx, micOpen, backSec, downSec])
 
   const outputManual = settings.outputManual
   useEffect(() => {
@@ -142,9 +147,27 @@ export default function App() {
       engine.stop()
       setRunning(false)
     }
+    setMicOpen(false)
     setStepIdx(i)
     const cue = STEPS[i].cue
     if (cue) void engine.cueNow(cue)
+  }
+  const openMic = () => {
+    if (running) {
+      engine.stop()
+      setRunning(false)
+    }
+    setStepIdx(null)
+    setMicOpen((o) => !o)
+  }
+  const switchTab = (t: 'train' | 'analyze') => {
+    if (running) {
+      engine.stop()
+      setRunning(false)
+    }
+    setStepIdx(null)
+    setMicOpen(false)
+    setTab(t)
   }
   const stepT = stepIdx === null ? 0 : STEPS[stepIdx].at(backSec, downSec)
   const stepFrame = stepIdx === null ? 1 : framesAt(mode, { t: stepT, back: backSec, down: downSec })[0] + 1
@@ -163,10 +186,16 @@ export default function App() {
         {/* Header */}
         <header className="relative border-b border-line/80 px-5 pt-[calc(env(safe-area-inset-top)+14px)] pb-3 text-center">
           <h1 className="text-xl font-extrabold tracking-wide text-slate-50">GOLF TEMPO</h1>
-          <div className="mt-1.5 inline-flex items-center gap-2 rounded-full border border-line bg-panel-2 px-3 py-0.5 text-[10px] font-medium tracking-wider text-slate-400">
-            <span>{MODE_RATIO[mode]}:1 RATIO</span>
-            <span className="text-slate-600">•</span>
-            <span>FACE-ON VIEW</span>
+          <div className="mt-2 flex justify-center">
+            <Segmented
+              label="App section"
+              value={tab}
+              onChange={switchTab}
+              options={[
+                { id: 'train', label: 'TRAIN' },
+                { id: 'analyze', label: 'ANALYZE' },
+              ]}
+            />
           </div>
           {awake && (
             <div className="absolute top-[calc(env(safe-area-inset-top)+18px)] right-4 flex items-center gap-1 text-[9px] font-semibold tracking-wider text-emerald" title="Screen wake lock active">
@@ -176,6 +205,10 @@ export default function App() {
           )}
         </header>
 
+        {tab === 'analyze' ? (
+          <AnalyzeView leftHanded={settings.handed === 'left'} />
+        ) : (
+        <>
         <div className="flex justify-center pt-3">
           <Segmented
             label="Tempo mode"
@@ -256,6 +289,15 @@ export default function App() {
             >
               STEP TEST
             </button>
+            <button
+              onClick={openMic}
+              aria-pressed={micOpen}
+              className={`rounded-full border px-2.5 py-1.5 text-[11px] font-semibold tracking-wide whitespace-nowrap ${
+                micOpen ? 'border-neon bg-emerald/15 text-neon' : 'border-line bg-panel-2 text-slate-300'
+              }`}
+            >
+              SIM MIC
+            </button>
           </div>
           <div className="no-scrollbar overflow-x-auto px-3">
             <div className="mx-auto flex w-max items-center gap-1.5">
@@ -283,7 +325,9 @@ export default function App() {
 
         {/* Playback bar */}
         <footer className="border-t border-line/80 bg-panel-2/60 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+10px)]">
-          {stepIdx !== null ? (
+          {micOpen ? (
+            <SimMicPanel engine={engine} onClose={() => setMicOpen(false)} />
+          ) : stepIdx !== null ? (
             <StepPanel
               idx={stepIdx}
               t={stepT}
@@ -367,6 +411,8 @@ export default function App() {
           </>
           )}
         </footer>
+        </>
+        )}
 
         <Sheet open={sheet === 'sync'} onClose={() => setSheet(null)} title="Bluetooth sync">
           <div className="space-y-4">

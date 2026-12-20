@@ -146,6 +146,45 @@ export class TempoEngine {
     this.playCue('impact', s + back + down)
   }
 
+  /** Plays Tone 3 followed by a synthetic ball strike `offsetMs` later; resolves with seconds until both have sounded. */
+  async simHit(offsetMs: number) {
+    const ctx = this.ensureContext()
+    if (ctx.state !== 'running') await ctx.resume()
+    if (this.sound === 'voice') await this.loadVoice()
+    const at = ctx.currentTime + 0.25
+    this.playCue('impact', at)
+    this.strike(at + offsetMs / 1000)
+    return at - ctx.currentTime + Math.max(0, offsetMs / 1000)
+  }
+
+  private strike(when: number) {
+    const ctx = this.ctx!
+    const len = Math.floor(ctx.sampleRate * 0.06)
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate)
+    const data = buf.getChannelData(0)
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 3
+    const noise = ctx.createBufferSource()
+    noise.buffer = buf
+    const lp = ctx.createBiquadFilter()
+    lp.type = 'bandpass'
+    lp.frequency.value = 2200
+    lp.Q.value = 0.8
+    const ng = ctx.createGain()
+    ng.gain.value = 1.4
+    noise.connect(lp).connect(ng).connect(this.master!)
+    noise.start(when)
+    const thump = ctx.createOscillator()
+    const tg = ctx.createGain()
+    thump.frequency.setValueAtTime(190, when)
+    thump.frequency.exponentialRampToValueAtTime(80, when + 0.08)
+    tg.gain.setValueAtTime(0.0001, when)
+    tg.gain.exponentialRampToValueAtTime(0.9, when + 0.003)
+    tg.gain.exponentialRampToValueAtTime(0.0001, when + 0.09)
+    thump.connect(tg).connect(this.master!)
+    thump.start(when)
+    thump.stop(when + 0.1)
+  }
+
   /** Plays a single cue immediately (step/verify mode). */
   async cueNow(cue: Cue) {
     const ctx = this.ensureContext()
