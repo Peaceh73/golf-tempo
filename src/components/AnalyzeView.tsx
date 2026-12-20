@@ -342,11 +342,11 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
       {/* Measured tempo */}
       <div className="rounded-2xl border border-line bg-panel-2 px-3 py-2.5" aria-live="polite">
         <div className="grid grid-cols-3 text-center">
-          <Metric label="TEMPO RATIO" value={tempo ? `${(tempo.back / tempo.down).toFixed(2)}:1` : '-'} tone={verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : undefined} />
+          <Metric label="TEMPO RATIO" value={tempo ? `${(tempo.back / tempo.down).toFixed(2)}:1` : '-'} sub={tempo ? 'target 3:1' : ''} tone={verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : undefined} />
           <Metric label="BACKSWING" value={tempo ? `${tempo.back.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.back * FPS)}f` : ''} />
           <Metric label="DOWNSWING" value={tempo ? `${tempo.down.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.down * FPS)}f` : ''} />
         </div>
-        <div className={`mt-1.5 text-center text-[11px] font-semibold ${verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : 'text-slate-500'}`}>
+        <div className={`mt-1.5 truncate text-center text-[11px] font-semibold ${verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : 'text-slate-500'}`}>
           {playing
             ? 'Recording simulated swing…'
             : verdict
@@ -360,20 +360,20 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
       {/* Frame-by-frame scrubber */}
       <div className={`space-y-2 ${scrubEnabled ? '' : 'pointer-events-none opacity-40'}`}>
         <div className="flex items-center gap-2">
-          <button onClick={() => setIndex(index - 1)} className="rounded-full border border-line bg-panel-2 px-3 py-2 text-xs font-semibold text-slate-200">
+          <button onClick={() => setIndex(index - 1)} className="rounded-full border border-line bg-panel-2 px-3 py-2 text-xs font-semibold whitespace-nowrap text-slate-200">
             ‹ Prev Frame
           </button>
-          <div className="flex-1 text-center leading-tight">
-            <div className="text-sm font-bold text-slate-100 tabular-nums">
+          <div className="min-w-0 flex-1 text-center leading-tight">
+            <div className="text-sm font-bold whitespace-nowrap text-slate-100 tabular-nums">
               Frame {index + 1} / {count}
             </div>
-            <div className="text-[10px] text-slate-400 tabular-nums">
+            <div className="truncate text-[10px] text-slate-400 tabular-nums">
               {video
                 ? `${(index / FPS).toFixed(3)}s (${ms(index / FPS)})`
                 : `${FRAME_NAMES[sel]} · ${result ? `${result.times[sel].toFixed(3)}s (${ms(result.times[sel])})` : '-'}`}
             </div>
           </div>
-          <button onClick={() => setIndex(index + 1)} className="rounded-full border border-line bg-panel-2 px-3 py-2 text-xs font-semibold text-slate-200">
+          <button onClick={() => setIndex(index + 1)} className="rounded-full border border-line bg-panel-2 px-3 py-2 text-xs font-semibold whitespace-nowrap text-slate-200">
             Next Frame ›
           </button>
         </div>
@@ -411,7 +411,7 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
                 <button key={i} onClick={() => setSel(i)} className="flex flex-col items-center gap-0.5">
                   <span className={`text-[10px] tabular-nums ${i === sel ? 'font-bold text-slate-100' : 'text-slate-500'}`}>{i + 1}</span>
                   <span className={`text-[8px] font-bold ${m ? m.text : 'text-transparent'}`}>{m ? m.tag : '·'}</span>
-                  {m && result && <span className={`text-[8px] tabular-nums ${m.text}`}>{ms(result.times[i])}</span>}
+                  <span className={`h-3 text-[8px] leading-3 tabular-nums ${m ? m.text : ''}`}>{m && result ? ms(result.times[i]) : ''}</span>
                 </button>
               )
             })}
@@ -440,20 +440,27 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
               )
             })}
           </div>
-          {result && (
-            <button
-              onClick={() => setCard(priority ?? 'head')}
-              className={`w-full rounded-2xl border px-4 py-3 text-left ${priority ? 'border-amber/50 bg-amber/[0.07]' : 'border-neon/40 bg-emerald/[0.07]'}`}
-            >
-              <div className={`text-[10px] font-bold tracking-widest ${priority ? 'text-amber' : 'text-neon'}`}>
-                COACH TIP{priority ? ` · #1 FOCUS: ${CHECK_NAMES[priority].toUpperCase()}` : ''}
-              </div>
-              <div className="mt-1 text-sm font-semibold text-slate-100">
-                {priority ? coaching(priority, result.checks[priority]).what : 'Head, hips and hands all on point. Keep this feel.'}
-              </div>
-              {priority && <div className="mt-0.5 text-xs text-slate-400">{coaching(priority, result.checks[priority]).fix}</div>}
-            </button>
-          )}
+          <button
+            onClick={() => result && setCard(priority ?? 'head')}
+            disabled={!result}
+            className={`min-h-[92px] w-full rounded-2xl border px-4 py-3 text-left ${
+              !result ? 'border-line border-dashed' : priority ? 'border-amber/50 bg-amber/[0.07]' : 'border-neon/40 bg-emerald/[0.07]'
+            }`}
+          >
+            <div className={`text-[10px] font-bold tracking-widest ${!result ? 'text-slate-500' : priority ? 'text-amber' : 'text-neon'}`}>
+              COACH TIP{result && priority ? ` · #1 FOCUS: ${CHECK_NAMES[priority].toUpperCase()}` : ''}
+            </div>
+            <div className={`mt-1 text-sm font-semibold ${result ? 'text-slate-100' : 'text-slate-500'}`}>
+              {!result
+                ? playing
+                  ? 'Analyzing swing…'
+                  : 'Run a test swing to get your #1 focus'
+                : priority
+                  ? coaching(priority, result.checks[priority]).what
+                  : 'Head, hips and hands all on point. Keep this feel.'}
+            </div>
+            {result && priority && <div className="mt-0.5 text-xs text-slate-400">{coaching(priority, result.checks[priority]).fix}</div>}
+          </button>
         </>
       )}
 
@@ -501,7 +508,7 @@ function Metric({ label, value, sub, tone }: { label: string; value: string; sub
     <div>
       <div className="text-[9px] font-semibold tracking-wider text-slate-500">{label}</div>
       <div className={`text-lg leading-tight font-extrabold tabular-nums ${tone ?? 'text-slate-100'}`}>{value}</div>
-      {sub !== undefined && <div className="text-[10px] text-slate-500 tabular-nums">{sub}</div>}
+      <div className="h-[15px] text-[10px] text-slate-500 tabular-nums">{sub}</div>
     </div>
   )
 }
