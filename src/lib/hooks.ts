@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core'
+import { KeepAwake } from '@capacitor-community/keep-awake'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 export function usePersistentState<T>(key: string, initial: T) {
@@ -25,6 +27,11 @@ export function useWakeLock(active: boolean) {
   const [locked, setLocked] = useState(false)
 
   const request = useCallback(async () => {
+    if (Capacitor.isNativePlatform()) {
+      await KeepAwake.keepAwake().catch(() => {})
+      setLocked(true)
+      return
+    }
     if (!('wakeLock' in navigator) || sentinel.current) return
     try {
       const s = await navigator.wakeLock.request('screen')
@@ -41,6 +48,10 @@ export function useWakeLock(active: boolean) {
 
   useEffect(() => {
     if (!active) {
+      if (Capacitor.isNativePlatform()) {
+        KeepAwake.allowSleep().catch(() => {})
+        setLocked(false)
+      }
       sentinel.current?.release().catch(() => {})
       sentinel.current = null
       return

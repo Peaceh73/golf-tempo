@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Golf Tempo</string>
+    <string name="title_activity_main">Golf Tempo</string>
+    <string name="package_name">org.fridh.golftempo</string>
+    <string name="custom_url_scheme">org.fridh.golftempo</string>
+</resources>
