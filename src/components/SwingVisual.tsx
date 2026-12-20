@@ -14,23 +14,26 @@ interface Geometry {
 
 const GEOMETRY: Record<Mode, Geometry> = {
   full: {
-    back: 'M258 350 C168 398 22 330 40 196 C46 134 66 76 100 52',
-    down: 'M100 52 C150 96 216 238 258 350',
+    back: 'M258 350 C168 398 22 330 40 196 C46 134 76 86 118 66',
+    down: 'M118 66 C130 130 158 200 258 350',
     follow: 'M258 350 C300 364 332 250 304 152 C290 102 258 66 226 50',
     ball: [258, 350],
-    top: [100, 52],
+    top: [118, 66],
   },
   short: {
-    back: 'M258 350 C222 372 162 318 150 252',
-    down: 'M150 252 C176 290 222 338 258 350',
+    back: 'M258 350 C200 384 100 330 66 262',
+    down: 'M66 262 C110 320 190 340 258 350',
     follow: 'M258 350 C296 362 330 330 340 272',
     ball: [258, 350],
-    top: [150, 252],
+    top: [66, 262],
   },
 }
 
-const SHOULDER: [number, number] = [180, 140]
-const HAND_FRACTION = 0.45
+const SHOULDER: [number, number] = [152, 142]
+const ADDRESS_HAND: [number, number] = [171, 242]
+const ARM_LEN = Math.hypot(ADDRESS_HAND[0] - SHOULDER[0], ADDRESS_HAND[1] - SHOULDER[1])
+const ARM_MIN = 70
+const DEG = 180 / Math.PI
 
 const easeInOutSine = (p: number) => -(Math.cos(Math.PI * p) - 1) / 2
 const easeInQuad = (p: number) => p * p
@@ -52,10 +55,8 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   const trailRef = useRef<SVGPathElement>(null)
   const dotRef = useRef<SVGGElement>(null)
   const dotCoreRef = useRef<SVGCircleElement>(null)
-  const armFarRef = useRef<SVGLineElement>(null)
-  const armRef = useRef<SVGLineElement>(null)
-  const armInnerRef = useRef<SVGLineElement>(null)
-  const handRef = useRef<SVGCircleElement>(null)
+  const armFarRef = useRef<SVGGElement>(null)
+  const armRef = useRef<SVGGElement>(null)
   const shaftRef = useRef<SVGLineElement>(null)
   const gripRef = useRef<SVGLineElement>(null)
   const headRef = useRef<SVGPathElement>(null)
@@ -148,16 +149,21 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
         set(trailRef.current, { opacity: 0 })
       }
 
+      const [bx, by] = g.ball
+      const ballDist = Math.hypot(bx - SHOULDER[0], by - SHOULDER[1])
+      const armOffset =
+        Math.atan2(ADDRESS_HAND[1] - SHOULDER[1], ADDRESS_HAND[0] - SHOULDER[0]) -
+        Math.atan2(by - SHOULDER[1], bx - SHOULDER[0])
       const dx = x - SHOULDER[0]
       const dy = y - SHOULDER[1]
       const dist = Math.hypot(dx, dy) || 1
-      const armLen = Math.min(100, Math.max(56, dist * HAND_FRACTION))
-      const hx = SHOULDER[0] + (dx / dist) * armLen
-      const hy = SHOULDER[1] + (dy / dist) * armLen
-      set(armRef.current, { x2: hx, y2: hy })
-      set(armInnerRef.current, { x2: hx, y2: hy })
-      set(armFarRef.current, { x2: hx + 3, y2: hy - 2 })
-      set(handRef.current, { cx: hx, cy: hy })
+      const armLen = Math.min(ARM_LEN, Math.max(ARM_MIN, (dist * ARM_LEN) / ballDist))
+      const armAng = Math.atan2(dy, dx) + armOffset
+      const hx = SHOULDER[0] + Math.cos(armAng) * armLen
+      const hy = SHOULDER[1] + Math.sin(armAng) * armLen
+      const armT = `translate(${SHOULDER[0]} ${SHOULDER[1]}) rotate(${armAng * DEG - 90}) scale(1 ${armLen / ARM_LEN})`
+      set(armRef.current, { transform: armT })
+      set(armFarRef.current, { transform: `translate(6 -3) ${armT}` })
       set(shaftRef.current, { x1: hx, y1: hy, x2: x, y2: y })
       const gx = hx + (x - hx) * 0.22
       const gy = hy + (y - hy) * 0.22
@@ -185,7 +191,7 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
     }
     raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
-  }, [engine, trailD])
+  }, [engine, trailD, g.ball])
 
   const [bx, by] = g.ball
   const [tx, ty] = g.top
@@ -213,7 +219,7 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
           <stop offset="55%" stopColor="#F59E0B" stopOpacity="0.55" />
           <stop offset="100%" stopColor="#FBBF24" stopOpacity="0.95" />
         </linearGradient>
-        <linearGradient id="amberArcShort" gradientUnits="userSpaceOnUse" x1="226" y1="382" x2="144" y2="282">
+        <linearGradient id="amberArcShort" gradientUnits="userSpaceOnUse" x1="190" y1="392" x2="72" y2="288">
           <stop offset="0%" stopColor="#F59E0B" stopOpacity="0" />
           <stop offset="100%" stopColor="#FBBF24" stopOpacity="0.95" />
         </linearGradient>
@@ -254,12 +260,12 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       <path ref={followRef} d={g.follow} fill="none" stroke="url(#followArc)" strokeWidth="2.5" strokeLinecap="round" />
       {mode === 'full' ? (
         <>
-          <path d="M44 250 C40 190 56 120 92 68" fill="none" stroke="url(#amberArc)" strokeWidth="3" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
+          <path d="M46 256 C40 196 62 128 104 84" fill="none" stroke="url(#amberArc)" strokeWidth="3" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
           <path d="M34 268 C60 330 140 370 226 362" fill="none" stroke="url(#greyArc)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#greyHead)" />
         </>
       ) : (
         <>
-          <path d="M226 382 C190 386 158 344 144 282" fill="none" stroke="url(#amberArcShort)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
+          <path d="M190 392 C130 392 86 344 72 288" fill="none" stroke="url(#amberArcShort)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
         </>
       )}
       <path d={g.down} fill="none" stroke="#22C55E" strokeOpacity="0.35" strokeWidth="9" strokeLinecap="round" filter="url(#softGlow)" />
@@ -269,13 +275,15 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       <Golfer />
 
       {/* Arms + club (animated) */}
-      <line ref={armFarRef} x1={SHOULDER[0] + 6} y1={SHOULDER[1] - 4} x2="0" y2="0" stroke="#0F172A" strokeWidth="11" strokeLinecap="round" />
+      <g ref={armFarRef} opacity="0.75">
+        <Arm far />
+      </g>
       <line ref={shaftRef} stroke="#CBD5E1" strokeWidth="2" strokeLinecap="round" />
       <line ref={gripRef} stroke="#334155" strokeWidth="4" strokeLinecap="round" />
       <path ref={headRef} d="M-3 -2 L3 -2 L5 9 Q0 12 -6 9 Z" fill="#E2E8F0" stroke="#64748B" strokeWidth="0.8" />
-      <line ref={armRef} x1={SHOULDER[0]} y1={SHOULDER[1]} stroke="#8A9AB0" strokeWidth="12.5" strokeLinecap="round" />
-      <line ref={armInnerRef} x1={SHOULDER[0]} y1={SHOULDER[1]} stroke="#1B2633" strokeWidth="10" strokeLinecap="round" />
-      <circle ref={handRef} r="5.5" fill="#1B2633" stroke="#94A3B8" strokeWidth="1.4" />
+      <g ref={armRef}>
+        <Arm />
+      </g>
       <GolferHead />
 
       {/* Nodes */}
@@ -295,28 +303,71 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   )
 }
 
-const OUTLINE = '#8A9AB0'
-const FILL = '#1B2633'
-const DETAIL = '#475569'
+const OUTLINE = '#A3B1C4'
+const FILL = '#1A2430'
+const FILL_DARK = '#141C26'
+const DETAIL = '#566679'
+
+function Arm({ far = false }: { far?: boolean }) {
+  const stroke = far ? '#64748B' : OUTLINE
+  const fill = far ? FILL_DARK : FILL
+  return (
+    <g strokeLinejoin="round" strokeLinecap="round">
+      <path d="M-6.5 28 C-6.5 50 -5.5 70 -4.8 90 L4.8 90 C5.5 70 6.5 50 6.5 28 Z" fill={fill} stroke={stroke} strokeWidth="1.2" />
+      <path d="M-10 -4 C-11.5 10 -10.5 22 -9 33 Q0 36 9 33 C10.5 22 11.5 10 10 -4 C4 -9 -4 -9 -10 -4 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
+      {!far && (
+        <>
+          <path d="M-8 30 Q0 32.5 8 30" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+          <path d="M-3 8 C-2 16 -2 22 -3 28" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+          <path d="M-4.5 58 Q0 60 4.5 58" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+        </>
+      )}
+      <path d="M-6.5 86 C-8 94 -6.5 103 0 106 C6.5 103 8 94 6.5 86 Z" fill={far ? FILL_DARK : '#253141'} stroke={stroke} strokeWidth="1.2" />
+      {!far && <path d="M-5 93 Q0 95 5 93 M-4.5 98.5 Q0 100.5 4.5 98.5" fill="none" stroke={DETAIL} strokeWidth="0.8" />}
+    </g>
+  )
+}
+
+function Leg({ far = false }: { far?: boolean }) {
+  const stroke = far ? '#64748B' : OUTLINE
+  const fill = far ? FILL_DARK : FILL
+  return (
+    <g>
+      <path d="M88 207 C80 222 81 239 91 252 C101 264 112 272 118 283 C114 302 114 326 119 350 L146 350 C146 326 149 302 152 278 C154 256 151 236 147 220 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
+      <path d="M113 348 L147 348 C150 354 157 359 166 362 C176 365 180 371 176 375 C173 377 168 378 160 378 L112 378 C106 378 103 374 104 368 C105 360 108 352 113 348 Z" fill={fill} stroke={stroke} strokeWidth="1.3" />
+      {!far && (
+        <>
+          <path d="M133 226 C140 244 144 260 146 276" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+          <path d="M122 276 C131 280 141 281 151 278" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+          <path d="M100 246 C108 252 114 258 118 266" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+          <path d="M131 300 C133 318 134 332 133 346" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+          <path d="M105 372 L176 372" stroke={DETAIL} strokeWidth="0.9" />
+          <path d="M146 352 C150 358 156 360 160 362" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+        </>
+      )}
+    </g>
+  )
+}
 
 function Golfer() {
   return (
     <g strokeLinejoin="round" strokeLinecap="round">
-      {/* far leg + shoe */}
-      <g transform="translate(9 -3)">
-        <path d="M104 214 C100 234 106 250 118 264 C130 276 140 286 146 294 C142 312 136 332 134 358 L148 362 C152 338 160 314 164 292 C164 272 158 252 150 232 Z" fill="#141D28" stroke={OUTLINE} strokeOpacity="0.7" strokeWidth="1.2" />
-        <path d="M122 374 L176 374 Q182 373 180 367 Q170 358 156 357 L130 356 Q122 357 122 366 Z" fill="#141D28" stroke={OUTLINE} strokeOpacity="0.7" strokeWidth="1.2" />
+      <g transform="translate(16 -5)">
+        <Leg far />
       </g>
-      {/* near leg + shoe */}
-      <path d="M104 214 C100 234 106 250 118 264 C130 276 140 286 146 294 C142 312 136 332 134 358 L148 362 C152 338 160 314 164 292 C164 272 158 252 150 232 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.4" />
-      <path d="M140 244 C150 260 156 274 158 288" fill="none" stroke={DETAIL} strokeWidth="1" />
-      <path d="M120 374 L174 374 Q180 373 178 367 Q168 358 154 357 L128 356 Q120 357 120 366 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.4" />
-      <path d="M128 366 L172 368" stroke={DETAIL} strokeWidth="1" />
-      {/* torso */}
-      <path d="M106 212 C112 182 134 150 164 122 Q180 114 194 124 C202 136 200 150 190 162 C178 180 164 204 150 232 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.4" />
-      <path d="M105 214 L151 231" stroke="#0B1119" strokeWidth="5" />
-      <path d="M106 210 L152 227" stroke={DETAIL} strokeWidth="1" />
-      <path d="M124 178 C138 160 154 146 172 134" fill="none" stroke={DETAIL} strokeWidth="1" />
+      <Leg />
+      {/* neck */}
+      <path d="M174 128 L171 142 L188 142 L190 130 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.2" />
+      {/* polo shirt torso: hips back, spine tilted toward the ball */}
+      <path d="M170 134 C152 136 128 148 112 168 C100 182 92 194 88 204 L148 216 C158 201 172 184 180 166 C186 154 190 146 188 139 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.3" />
+      <path d="M167 134 L176 145 L189 139 L186 131" fill={FILL} stroke={OUTLINE} strokeWidth="1.1" />
+      <path d="M180 144 L176 160" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+      <path d="M118 176 C132 171 146 166 160 156" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+      <path d="M104 194 C118 192 134 194 150 200" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+      <path d="M128 150 C122 160 118 168 116 176" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+      {/* belt */}
+      <path d="M88 204 L148 216 L146 223 L87 211 Z" fill="#0E151E" stroke={OUTLINE} strokeWidth="1.1" />
+      <rect x="132" y="212" width="7" height="7" rx="1" transform="rotate(11 135 215)" fill="none" stroke={OUTLINE} strokeWidth="0.9" />
     </g>
   )
 }
@@ -324,11 +375,13 @@ function Golfer() {
 function GolferHead() {
   return (
     <g strokeLinejoin="round" strokeLinecap="round">
-      <path d="M186 122 L192 132 L204 128 L200 116 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.2" />
-      <path d="M189 104 C189 92 199 86 209 88 C219 90 224 100 222 110 L226 117 L221 119 C220 125 214 129 206 128 C196 127 189 116 189 104 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.4" />
-      <circle cx="202" cy="108" r="3" fill="none" stroke={DETAIL} strokeWidth="1" />
-      <path d="M187 104 C185 88 199 80 211 84 C219 87 223 94 223 100 L240 106 Q242 110 236 111 L188 106 Z" fill="#202C3B" stroke={OUTLINE} strokeWidth="1.4" />
-      <path d="M199 84 C205 90 208 98 209 105" fill="none" stroke={DETAIL} strokeWidth="1" />
+      <path d="M171 118 C170 108 178 101 188 101 C196 101 200 108 199 115 L203 124 L199 126 C199 131 196 135 190 136 C182 137 173 129 171 118 Z" fill={FILL} stroke={OUTLINE} strokeWidth="1.3" />
+      <path d="M180 117 C177 118 177 124 181 125" fill="none" stroke={DETAIL} strokeWidth="1" />
+      <path d="M194 128 Q197 129 199 127" fill="none" stroke={DETAIL} strokeWidth="0.8" />
+      <path d="M168 114 C166 101 176 92 188 93 C196 94 201 100 201 107 L168 115 Z" fill="#202C3B" stroke={OUTLINE} strokeWidth="1.3" />
+      <path d="M197 103 L216 111 Q219 116 213 116 L197 110 Z" fill="#202C3B" stroke={OUTLINE} strokeWidth="1.2" />
+      <path d="M184 93 C189 99 191 105 191 110" fill="none" stroke={DETAIL} strokeWidth="0.9" />
+      <circle cx="186" cy="93.5" r="1.4" fill={DETAIL} />
     </g>
   )
 }
