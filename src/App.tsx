@@ -104,7 +104,7 @@ export default function App() {
           <div className="mt-1.5 inline-flex items-center gap-2 rounded-full border border-line bg-panel-2 px-3 py-0.5 text-[10px] font-medium tracking-wider text-slate-400">
             <span>{MODE_RATIO[mode]}:1 RATIO</span>
             <span className="text-slate-600">•</span>
-            <span>DOWN-THE-LINE VIEW</span>
+            <span>FACE-ON VIEW</span>
           </div>
           {awake && (
             <div className="absolute top-[calc(env(safe-area-inset-top)+18px)] right-4 flex items-center gap-1 text-[9px] font-semibold tracking-wider text-emerald" title="Screen wake lock active">

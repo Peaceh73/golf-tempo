@@ -1,6 +1,6 @@
 # Golf Tempo
 
-Mobile-first PWA for training **3:1 full-swing** and **2:1 short-game** tempo (30 fps frame math), with a down-the-line swing animation synced to sample-accurate Web Audio cues.
+Mobile-first PWA for training **3:1 full-swing** and **2:1 short-game** tempo (30 fps frame math), with a face-on articulated swing animation synced to sample-accurate Web Audio cues.
 
 - Presets: full swing `18/6`, `21/7`, `24/8` (default), `27/9`; short game `14/7`, `16/8`, `18/9`; custom frame sliders with optional ratio lock.
 - Three cues per swing (start / top / impact) scheduled on `AudioContext.currentTime`; the `requestAnimationFrame` loop reads the same audio clock, so visuals and sound cannot drift. Loop scheduling is driven by audio-clock callbacks (no `setTimeout`/`setInterval`).
