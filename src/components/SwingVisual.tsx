@@ -253,10 +253,12 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       <path ref={backRef} d={g.back} fill="none" stroke="none" />
       <path ref={followRef} d={g.follow} fill="none" stroke="url(#followArc)" strokeWidth="2.5" strokeLinecap="round" />
       {mode === 'full' ? (
-      <path d="M46 256 C40 196 62 128 104 84" fill="none" stroke="url(#amberArc)" strokeWidth="3" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
-      <path d="M34 268 C60 330 140 370 226 362" fill="none" stroke="url(#greyArc)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#greyHead)" />
+        <>
+          <path d="M46 256 C40 196 62 128 104 84" fill="none" stroke="url(#amberArc)" strokeWidth="3" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
+          <path d="M34 268 C60 330 140 370 226 362" fill="none" stroke="url(#greyArc)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#greyHead)" />
+        </>
       ) : (
-      <path d="M190 392 C130 392 86 344 72 288" fill="none" stroke="url(#amberArcShort)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
+        <path d="M190 392 C130 392 86 344 72 288" fill="none" stroke="url(#amberArcShort)" strokeWidth="2.5" strokeLinecap="round" markerEnd="url(#amberHead)" filter="url(#glow)" />
       )}
       <path d={g.down} fill="none" stroke="#22C55E" strokeOpacity="0.35" strokeWidth="9" strokeLinecap="round" filter="url(#softGlow)" />
       <path ref={downRef} d={g.down} fill="none" stroke="#22C55E" strokeWidth="2.75" strokeLinecap="round" filter="url(#glow)" />
