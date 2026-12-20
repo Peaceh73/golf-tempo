@@ -8,22 +8,15 @@ interface Geometry {
   back: string
   down: string
   follow: string
-  /** Hand (grip) paths, traversed at the same progress as the club-head paths. */
-  hands: { back: string; down: string; follow: string }
   ball: [number, number]
   top: [number, number]
 }
 
 const GEOMETRY: Record<Mode, Geometry> = {
   full: {
-    back: 'M258 350 C200 330 110 290 60 236 C30 196 62 100 118 66',
+    back: 'M258 350 C168 398 22 330 40 196 C46 134 76 86 118 66',
     down: 'M118 66 C130 130 158 200 258 350',
     follow: 'M258 350 C300 364 332 250 304 152 C290 102 258 66 226 50',
-    hands: {
-      back: 'M171 242 C152 238 124 216 116 184 C110 152 120 116 136 98',
-      down: 'M136 98 C132 140 146 204 171 242',
-      follow: 'M171 242 C200 236 214 196 204 158 C196 128 174 104 150 94',
-    },
     ball: [258, 350],
     top: [118, 66],
   },
@@ -31,11 +24,6 @@ const GEOMETRY: Record<Mode, Geometry> = {
     back: 'M258 350 C200 384 100 330 66 262',
     down: 'M66 262 C110 320 190 340 258 350',
     follow: 'M258 350 C288 354 314 338 328 312',
-    hands: {
-      back: 'M171 242 C164 242 156 240 148 234',
-      down: 'M148 234 C156 240 164 243 171 242',
-      follow: 'M171 242 C180 243 190 241 198 236',
-    },
     ball: [258, 350],
     top: [66, 262],
   },
@@ -63,6 +51,8 @@ function elbowFor(sx: number, sy: number, hx: number, hy: number): [number, numb
   return e1[1] >= e2[1] ? e1 : e2
 }
 
+const HANDS: [number, number] = [171, 242]
+
 const boneT = (x1: number, y1: number, x2: number, y2: number) =>
   `translate(${x1} ${y1}) rotate(${Math.atan2(y2 - y1, x2 - x1) * DEG - 90})`
 
@@ -81,21 +71,11 @@ interface Props {
 export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   const g = GEOMETRY[mode]
   const backRef = useRef<SVGPathElement>(null)
-  const hBackRef = useRef<SVGPathElement>(null)
-  const hDownRef = useRef<SVGPathElement>(null)
-  const hFollowRef = useRef<SVGPathElement>(null)
   const downRef = useRef<SVGPathElement>(null)
   const followRef = useRef<SVGPathElement>(null)
   const trailRef = useRef<SVGPathElement>(null)
   const dotRef = useRef<SVGGElement>(null)
   const dotCoreRef = useRef<SVGCircleElement>(null)
-  const farUpperRef = useRef<SVGGElement>(null)
-  const farForeRef = useRef<SVGGElement>(null)
-  const upperRef = useRef<SVGGElement>(null)
-  const foreRef = useRef<SVGGElement>(null)
-  const shaftRef = useRef<SVGLineElement>(null)
-  const gripRef = useRef<SVGLineElement>(null)
-  const headRef = useRef<SVGPathElement>(null)
   const impactRef = useRef<SVGCircleElement>(null)
   const ballGlowRef = useRef<SVGCircleElement>(null)
   const topRingRef = useRef<SVGCircleElement>(null)
@@ -107,8 +87,6 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   useEffect(() => {
     const paths = { back: backRef.current!, down: downRef.current!, follow: followRef.current! }
     const lens = { back: paths.back.getTotalLength(), down: paths.down.getTotalLength(), follow: paths.follow.getTotalLength() }
-    const hPaths = { back: hBackRef.current!, down: hDownRef.current!, follow: hFollowRef.current! }
-    const hLens = { back: hPaths.back.getTotalLength(), down: hPaths.down.getTotalLength(), follow: hPaths.follow.getTotalLength() }
     let raf = 0
     let lastPhase: Phase | null = null
     let lastTrail = ''
@@ -187,21 +165,6 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
         set(trailRef.current, { opacity: 0 })
       }
 
-      const hp = hPaths[key].getPointAtLength(u * hLens[key])
-      const hx = hp.x
-      const hy = hp.y
-      const [ex, ey] = elbowFor(SHOULDER[0], SHOULDER[1], hx, hy)
-      set(upperRef.current, { transform: boneT(SHOULDER[0], SHOULDER[1], ex, ey) })
-      set(foreRef.current, { transform: boneT(ex, ey, hx, hy) })
-      const [fex, fey] = elbowFor(FAR_SHOULDER[0], FAR_SHOULDER[1], hx, hy)
-      set(farUpperRef.current, { transform: boneT(FAR_SHOULDER[0], FAR_SHOULDER[1], fex, fey) })
-      set(farForeRef.current, { transform: boneT(fex, fey, hx, hy) })
-      set(shaftRef.current, { x1: hx, y1: hy, x2: x, y2: y })
-      const gx = hx + (x - hx) * 0.22
-      const gy = hy + (y - hy) * 0.22
-      set(gripRef.current, { x1: hx, y1: hy, x2: gx, y2: gy })
-      const ang = (Math.atan2(y - hy, x - hx) * 180) / Math.PI
-      set(headRef.current, { transform: `translate(${x} ${y}) rotate(${ang - 90})` })
 
       set(impactRef.current, {
         r: 8 + (1 - impact) * 34,
@@ -289,9 +252,6 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
 
       {/* Swing plane guides */}
       <path ref={backRef} d={g.back} fill="none" stroke="none" />
-      <path ref={hBackRef} d={g.hands.back} fill="none" stroke="none" />
-      <path ref={hDownRef} d={g.hands.down} fill="none" stroke="none" />
-      <path ref={hFollowRef} d={g.hands.follow} fill="none" stroke="none" />
       <path ref={followRef} d={g.follow} fill="none" stroke="url(#followArc)" strokeWidth="2.5" strokeLinecap="round" />
       {mode === 'full' ? (
         <>
@@ -309,22 +269,8 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       {/* Golfer: down-the-line profile, facing the ball */}
       <Golfer />
 
-      {/* Arms + club (animated) */}
-      <g ref={farUpperRef}>
-        <UpperArm far />
-      </g>
-      <g ref={farForeRef}>
-        <Forearm far />
-      </g>
-      <line ref={shaftRef} stroke="#CBD5E1" strokeWidth="2" strokeLinecap="round" />
-      <line ref={gripRef} stroke="#334155" strokeWidth="4" strokeLinecap="round" />
-      <path ref={headRef} d="M-3 -2 L3 -2 L5 9 Q0 12 -6 9 Z" fill="#E2E8F0" stroke="#64748B" strokeWidth="0.8" />
-      <g ref={upperRef}>
-        <UpperArm />
-      </g>
-      <g ref={foreRef}>
-        <Forearm />
-      </g>
+      {/* Arms + club, held at address */}
+      <AddressArmsAndClub ball={g.ball} />
       <GolferHead />
 
       {/* Nodes */}
@@ -348,6 +294,32 @@ const OUTLINE = '#A3B1C4'
 const FILL = '#1A2430'
 const FILL_DARK = '#141C26'
 const DETAIL = '#566679'
+
+function AddressArmsAndClub({ ball: [bx, by] }: { ball: [number, number] }) {
+  const [hx, hy] = HANDS
+  const [ex, ey] = elbowFor(SHOULDER[0], SHOULDER[1], hx, hy)
+  const [fex, fey] = elbowFor(FAR_SHOULDER[0], FAR_SHOULDER[1], hx, hy)
+  const ang = Math.atan2(by - hy, bx - hx) * DEG
+  return (
+    <g>
+      <g transform={boneT(FAR_SHOULDER[0], FAR_SHOULDER[1], fex, fey)}>
+        <UpperArm far />
+      </g>
+      <g transform={boneT(fex, fey, hx, hy)}>
+        <Forearm far />
+      </g>
+      <line x1={hx} y1={hy} x2={bx} y2={by} stroke="#CBD5E1" strokeWidth="2" strokeLinecap="round" />
+      <line x1={hx} y1={hy} x2={hx + (bx - hx) * 0.22} y2={hy + (by - hy) * 0.22} stroke="#334155" strokeWidth="4" strokeLinecap="round" />
+      <path d="M-3 -2 L3 -2 L5 9 Q0 12 -6 9 Z" transform={`translate(${bx} ${by}) rotate(${ang - 90})`} fill="#E2E8F0" stroke="#64748B" strokeWidth="0.8" />
+      <g transform={boneT(SHOULDER[0], SHOULDER[1], ex, ey)}>
+        <UpperArm />
+      </g>
+      <g transform={boneT(ex, ey, hx, hy)}>
+        <Forearm />
+      </g>
+    </g>
+  )
+}
 
 function UpperArm({ far = false }: { far?: boolean }) {
   const stroke = far ? '#5B6B80' : OUTLINE
