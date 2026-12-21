@@ -85,8 +85,12 @@ export async function frameDuration(v: HTMLVideoElement): Promise<number> {
     setTimeout(done, 1500)
   })
   const diffs = times.slice(1).map((x, i) => x - times[i]).filter((d) => d > 1e-4).sort((a, b) => a - b)
-  const d = diffs.length >= 3 ? diffs[Math.floor(diffs.length / 2)] : 1 / 30
-  return Math.min(1 / 15, Math.max(1 / 240, d))
+  if (diffs.length < 3) return 1 / 30
+  // Slow decoders drop frames during playback, which only lengthens gaps: take the shortest
+  // gap seen twice and snap it to a standard camera rate.
+  const d = diffs.find((x, i) => i + 1 < diffs.length && diffs[i + 1] - x < 0.002) ?? diffs[0]
+  const fps = [24, 25, 30, 50, 60, 120, 240].reduce((a, b) => (Math.abs(1 / b - d) < Math.abs(1 / a - d) ? b : a))
+  return 1 / fps
 }
 
 /** Makes MediaRecorder WebM clips (no duration header) seekable and returns the duration. */

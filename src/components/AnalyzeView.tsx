@@ -640,13 +640,25 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
             }}
           />
         </label>
+        <button
+          onClick={async () => {
+            const res = await fetch(`${import.meta.env.BASE_URL}test-swing.mp4`).catch(() => null)
+            if (!res?.ok) return alert('Test video unavailable offline in the web version.')
+            closeCamera()
+            openVideo(await res.blob(), 'Test swing (face-on)')
+          }}
+          className="rounded-full border border-line bg-panel-2 px-3 py-1.5 text-[11px] font-semibold tracking-wide text-slate-200"
+        >
+          ▶ TEST
+        </button>
         {(video || camOn) && (
           <button
             onClick={() => (video ? closeVideo() : closeCamera())}
-            className="ml-auto truncate rounded-full px-2 py-1.5 text-[11px] font-semibold text-slate-400"
+            aria-label="Close video"
+            className="ml-auto rounded-full px-2 py-1.5 text-[13px] font-semibold text-slate-400"
             title={video?.name}
           >
-            ✕ Close
+            ✕
           </button>
         )}
       </div>
