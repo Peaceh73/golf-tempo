@@ -185,12 +185,12 @@ export class TempoEngine {
     thump.stop(when + 0.1)
   }
 
-  /** Plays a single cue immediately (step/verify mode). */
-  async cueNow(cue: Cue) {
+  /** Plays a single cue now, or `delay` seconds from now on the audio clock (step/verify mode). */
+  async cueNow(cue: Cue, delay = 0) {
     const ctx = this.ensureContext()
     if (ctx.state !== 'running') await ctx.resume()
     if (this.sound === 'voice') await this.loadVoice()
-    const at = ctx.currentTime + 0.02
+    const at = ctx.currentTime + 0.02 + delay
     this.playCue(cue, cue === 'start' && this.sound === 'voice' ? at + (this.voice.start?.anchor ?? 0) : at)
   }
 

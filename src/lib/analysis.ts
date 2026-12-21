@@ -103,14 +103,6 @@ export function analyze(preset: SimPreset): Analysis {
   }
 }
 
-export function tempoVerdict(back: number, down: number, tolerance = 0.15) {
-  const ratio = back / down
-  if (Math.abs(ratio - 3) <= tolerance) return { text: 'Tempo on target: 3:1', ok: true }
-  if (down * FPS < 7.5) return { text: 'Downswing rushed: smooth the transition', ok: false }
-  if (back * FPS > 24.5) return { text: 'Backswing too slow: speed up the takeaway', ok: false }
-  return { text: ratio > 3 ? 'Downswing too quick' : 'Backswing too quick', ok: false }
-}
-
 /** What happened / ball flight / feel, for a check result. */
 export function coaching(id: CheckId, { ok, cm }: Check): { what: string; flight: string; fix: string } {
   const n = Math.round(Math.abs(cm))

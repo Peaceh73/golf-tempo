@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnalyzeView } from './components/AnalyzeView'
 import { SimMicPanel } from './components/SimMic'
 import { SwingVisual, type Phase } from './components/SwingVisual'
@@ -37,9 +37,17 @@ interface Settings {
   output: 'speaker' | 'bluetooth'
   outputManual: boolean
   btOffsetMs: number
+  btProfile: BtProfile
+  btCustomMs: number
 }
 
-const BT_OFFSET_LIMITS = [-50, 250] as const
+const BT_OFFSET_LIMITS = [-50, 400] as const
+type BtProfile = 'bose' | 'jaybird' | 'custom'
+const BT_PROFILES: { id: BtProfile; label: string; ms?: number }[] = [
+  { id: 'bose', label: 'Bose', ms: 220 },
+  { id: 'jaybird', label: 'Jaybird Vista 2', ms: 175 },
+  { id: 'custom', label: 'Custom' },
+]
 const BT_DEVICE = /bluetooth|airpods|buds|headset|hands-free|\bbt\b/i
 
 interface StepDef {
@@ -68,6 +76,8 @@ const DEFAULTS: Settings = {
   output: 'speaker',
   outputManual: false,
   btOffsetMs: 130,
+  btProfile: 'custom',
+  btCustomMs: 130,
 }
 
 export default function App() {
@@ -78,6 +88,9 @@ export default function App() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [sheet, setSheet] = useState<null | 'custom' | 'sound' | 'sync'>(null)
   const [stepIdx, setStepIdx] = useState<number | null>(null)
+  /** Step whose pose is on screen; trails `stepIdx` by the Bluetooth offset. */
+  const [shownStep, setShownStep] = useState<number | null>(null)
+  const stepTimer = useRef(0)
   const [micOpen, setMicOpen] = useState(false)
   const [tab, setTab] = useState<'train' | 'analyze'>('train')
   const [loopOpen, setLoopOpen] = useState(false)
@@ -105,9 +118,10 @@ export default function App() {
     engine.visualDelay = settings.output === 'bluetooth' ? settings.btOffsetMs / 1000 : 0
   }, [engine, settings.output, settings.btOffsetMs])
   useEffect(() => {
-    const t = stepIdx !== null ? STEPS[stepIdx].at(backSec, downSec) : micOpen ? backSec + downSec : null
+    const t = stepIdx !== null ? STEPS[shownStep ?? 0].at(backSec, downSec) : micOpen ? backSec + downSec : null
     engine.step = t === null ? null : { t, back: backSec, down: downSec }
-  }, [engine, stepIdx, micOpen, backSec, downSec])
+  }, [engine, stepIdx, shownStep, micOpen, backSec, downSec])
+  useEffect(() => () => clearTimeout(stepTimer.current), [])
 
   const outputManual = settings.outputManual
   useEffect(() => {
@@ -142,6 +156,20 @@ export default function App() {
     }
   }
 
+  /**
+   * Plays the step's tone at once and shows its pose `btOffsetMs` later (Bluetooth), so the
+   * offset can be tuned until flash and tone coincide. A negative offset delays the tone instead.
+   */
+  const showStep = (i: number, from: number | null) => {
+    const offset = settings.output === 'bluetooth' ? settings.btOffsetMs : 0
+    clearTimeout(stepTimer.current)
+    const cue = STEPS[i].cue
+    if (cue) void engine.cueNow(cue, Math.max(0, -offset) / 1000)
+    if (offset > 0) {
+      setShownStep(from)
+      stepTimer.current = window.setTimeout(() => setShownStep(i), offset)
+    } else setShownStep(i)
+  }
   const goStep = (i: number) => {
     if (running) {
       engine.stop()
@@ -149,15 +177,19 @@ export default function App() {
     }
     setMicOpen(false)
     setStepIdx(i)
-    const cue = STEPS[i].cue
-    if (cue) void engine.cueNow(cue)
+    showStep(i, stepIdx)
+  }
+  const exitStep = () => {
+    clearTimeout(stepTimer.current)
+    setStepIdx(null)
+    setShownStep(null)
   }
   const openMic = () => {
     if (running) {
       engine.stop()
       setRunning(false)
     }
-    setStepIdx(null)
+    exitStep()
     setMicOpen((o) => !o)
   }
   const switchTab = (t: 'train' | 'analyze') => {
@@ -165,7 +197,7 @@ export default function App() {
       engine.stop()
       setRunning(false)
     }
-    setStepIdx(null)
+    exitStep()
     setMicOpen(false)
     setTab(t)
   }
@@ -206,7 +238,13 @@ export default function App() {
         </header>
 
         {tab === 'analyze' ? (
-          <AnalyzeView leftHanded={settings.handed === 'left'} />
+          <AnalyzeView
+            leftHanded={settings.handed === 'left'}
+            targetId={settings.preset.full}
+            target={settings.preset.full === 'custom' ? settings.custom.full : (PRESETS.full.find((p) => p.id === settings.preset.full) ?? PRESETS.full[2])}
+            custom={settings.custom.full}
+            onTarget={(id) => update({ preset: { ...settings.preset, full: id } })}
+          />
         ) : (
         <>
         <div className="flex justify-center pt-3">
@@ -276,12 +314,13 @@ export default function App() {
                 aria-label="Bluetooth sync offset"
                 className="rounded-full border border-sky-400/50 bg-sky-400/10 px-2.5 py-1.5 text-[11px] font-semibold text-sky-300 tabular-nums"
               >
+                {settings.btProfile === 'custom' ? '' : `${BT_PROFILES.find((b) => b.id === settings.btProfile)?.label.split(' ')[0]} `}
                 {settings.btOffsetMs >= 0 ? '+' : ''}
                 {settings.btOffsetMs}ms
               </button>
             )}
             <button
-              onClick={() => (stepIdx === null ? goStep(0) : setStepIdx(null))}
+              onClick={() => (stepIdx === null ? goStep(0) : exitStep())}
               aria-pressed={stepIdx !== null}
               className={`rounded-full border px-2.5 py-1.5 text-[11px] font-semibold tracking-wide whitespace-nowrap ${
                 stepIdx !== null ? 'border-amber bg-amber/15 text-amber' : 'border-line bg-panel-2 text-slate-300'
@@ -336,8 +375,8 @@ export default function App() {
               cue={STEPS[stepIdx].cue}
               onPrev={() => goStep((stepIdx + STEPS.length - 1) % STEPS.length)}
               onNext={() => goStep((stepIdx + 1) % STEPS.length)}
-              onReplay={() => STEPS[stepIdx].cue && void engine.cueNow(STEPS[stepIdx].cue!)}
-              onClose={() => setStepIdx(null)}
+              onReplay={() => showStep(stepIdx, (stepIdx + STEPS.length - 1) % STEPS.length)}
+              onClose={exitStep}
             />
           ) : (
           <>
@@ -421,16 +460,33 @@ export default function App() {
               value={settings.btOffsetMs}
               min={BT_OFFSET_LIMITS[0]}
               max={BT_OFFSET_LIMITS[1]}
-              onChange={(v) => update({ btOffsetMs: v })}
+              onChange={(v) => update({ btOffsetMs: v, btCustomMs: v, btProfile: 'custom' })}
               right={`${settings.btOffsetMs >= 0 ? '+' : ''}${settings.btOffsetMs} ms`}
             />
+            <div className="flex gap-2" role="radiogroup" aria-label="Headphone profile">
+              {BT_PROFILES.map((b) => {
+                const ms = b.ms ?? settings.btCustomMs
+                const on = settings.btProfile === b.id
+                return (
+                  <button
+                    key={b.id}
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => update({ btProfile: b.id, btOffsetMs: ms })}
+                    className={`flex-1 rounded-xl border px-1 py-2 text-center leading-tight ${
+                      on ? 'border-sky-400/70 bg-sky-400/10 text-sky-300' : 'border-line bg-panel-2 text-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold">{b.label}</div>
+                    <div className="text-[10px] text-slate-400 tabular-nums">
+                      {ms >= 0 ? '+' : ''}
+                      {ms} ms
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
             <div className="flex gap-2">
-              <button
-                onClick={() => update({ btOffsetMs: 130 })}
-                className="flex-1 rounded-full border border-line bg-panel-2 py-2.5 text-sm font-semibold text-slate-200"
-              >
-                Reset to +130 ms
-              </button>
               <button
                 onClick={() => engine.preview()}
                 disabled={running}
@@ -440,7 +496,7 @@ export default function App() {
               </button>
             </div>
             <p className="text-xs leading-relaxed text-slate-500">
-              Wireless earbuds play sound late. This delays the golfer and dots so they line up with what you hear. Start a loop and adjust until the impact flash and the impact tone feel simultaneous.
+              Wireless earbuds play sound late. This delays the golfer and dots so they line up with what you hear. Use STEP TEST or a loop and adjust until the flash and the tone feel simultaneous. Moving the slider saves it as Custom.
             </p>
           </div>
         </Sheet>

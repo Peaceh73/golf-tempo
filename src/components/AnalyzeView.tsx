@@ -12,7 +12,6 @@ import {
   hipEdge,
   hipReached,
   shiftAt,
-  tempoVerdict,
   type Analysis,
   type Check,
   type CheckId,
@@ -24,7 +23,9 @@ import { findStrikes, watchStrikes } from '../lib/strike'
 import { detectSwing, type SwingResult } from '../lib/swingDetect'
 import { VideoOverlay } from './VideoOverlay'
 import { CELL_H, CELL_W, FRAMES, framesAt } from '../lib/sprite'
-import { FPS } from '../lib/tempo'
+import { FPS, PRESETS, type Tempo } from '../lib/tempo'
+import { BASELINE_SWINGS, gradeTempo, simulateSwings, summarize, type SwingTime } from '../lib/baseline'
+import { usePersistentState } from '../lib/hooks'
 import { SpriteFrame } from './Sprite'
 import { Sheet } from './ui'
 
@@ -36,10 +37,10 @@ const WARN = '#F59E0B'
 const BAD = '#F87171'
 const IDLE = '#94A3B8'
 type Marker = 'start' | 'top' | 'impact'
-const MARKERS: { id: Marker; tag: string; text: string }[] = [
-  { id: 'start', tag: 'START', text: 'text-sky-300' },
-  { id: 'top', tag: 'TOP', text: 'text-amber' },
-  { id: 'impact', tag: 'IMPACT', text: 'text-neon' },
+const MARKERS: { id: Marker; tag: string; text: string; bg: string }[] = [
+  { id: 'start', tag: 'START', text: 'text-sky-300', bg: 'bg-sky-400' },
+  { id: 'top', tag: 'TOP', text: 'text-amber', bg: 'bg-amber' },
+  { id: 'impact', tag: 'IMPACT', text: 'text-neon', bg: 'bg-neon' },
 ]
 const SIM_MARKERS: Record<Marker, number> = { start: 0, top: 4, impact: 6 }
 
@@ -52,6 +53,8 @@ interface VideoState {
   blob: Blob
   frames: number
   frame: number
+  /** Source frame rate (measured once analysis starts). */
+  fps: number
   w: number
   h: number
 }
@@ -80,7 +83,16 @@ const FAIL_TEXT: Record<string, string> = {
   engine: 'Swing analysis unavailable: mark Start, Top and Impact below',
 }
 
-export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
+interface Props {
+  leftHanded: boolean
+  /** Target full-swing preset id ('24/8', … or 'custom'), shared with TRAIN. */
+  targetId: string
+  target: Tempo
+  custom: Tempo
+  onTarget: (id: string) => void
+}
+
+export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: Props) {
   const [result, setResult] = useState<Analysis | null>(null)
   const [playing, setPlaying] = useState<SimPreset | null>(null)
   const [live, setLive] = useState<{ frames: [number, number, number]; t: number; headLeft: boolean }>({
@@ -98,6 +110,12 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
   const [hipX, setHipX] = useState(GEO.hipLine)
   const [auto, setAuto] = useState<AutoState | null>(null)
   const [cam, setCam] = useState<CamState | null>(null)
+  const [baseline, setBaseline] = usePersistentState<{ active: boolean; swings: SwingTime[] }>('golf-tempo:baseline', {
+    active: false,
+    swings: [],
+  })
+  /** Measured swing already counted toward the baseline (back/down key). */
+  const [kept, setKept] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const stopWatchRef = useRef<(() => void) | null>(null)
   const startRef = useRef(0)
@@ -161,6 +179,8 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
       say('Listening for the strike', 0)
       const [dur, strikes] = await Promise.all([ensureDuration(v), findStrikes(blob)])
       const frame = await frameDuration(v)
+      const n = Math.max(1, Math.round(dur / frame))
+      setVideo((s) => s && { ...s, fps: 1 / frame, frames: n, frame: Math.min(n - 1, Math.floor(v.currentTime / frame)) })
       // Coarse pass (~10 per second) to find the swing, then every frame across it.
       const from = strikes.length ? Math.max(0, strikes[0] - 3.5) : 0
       const to = strikes.length ? Math.min(dur, strikes[strikes.length - 1] + 1) : dur
@@ -227,7 +247,7 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
     setCard(null)
     setAuto(null)
     setMarks({ start: null, top: null, impact: null })
-    setVideo({ url: URL.createObjectURL(blob), name, blob, frames: 1, frame: 0, w: 0, h: 0 })
+    setVideo({ url: URL.createObjectURL(blob), name, blob, frames: 1, frame: 0, fps: FPS, w: 0, h: 0 })
   }
   const closeVideo = () => {
     abortRef.current?.abort()
@@ -243,7 +263,7 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
     if (!v || !video || analyzing) return
     v.pause()
     const f = Math.max(0, Math.min(video.frames - 1, frame))
-    v.currentTime = (f + 0.5) / FPS
+    v.currentTime = (f + 0.5) / video.fps
     setVideo({ ...video, frame: f })
   }
 
@@ -354,7 +374,8 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
   const index = video ? video.frame : sel
   const setIndex = video ? seekVideo : (i: number) => setSel(Math.max(0, Math.min(FRAMES - 1, i)))
   const scrubEnabled = video ? video.frames > 1 : reviewing
-  const frameOf = (t: number) => Math.floor(t * FPS)
+  const vfps = video?.fps ?? FPS
+  const frameOf = (t: number) => Math.floor(t * vfps)
   const markerAt = (i: number) =>
     MARKERS.find((m) => (video ? marks[m.id] !== null && frameOf(marks[m.id]!) === i : SIM_MARKERS[m.id] === i && reviewing))
 
@@ -363,7 +384,29 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
       ? { back: marks.top - marks.start, down: marks.impact - marks.top }
       : null
   const tempo = video ? videoTempo : result && { back: result.back, down: result.down }
-  const verdict = tempo && tempoVerdict(tempo.back, tempo.down, video ? 0.3 : 0.15)
+  const verdict = tempo && gradeTempo(tempo.back, tempo.down, target)
+
+  // Baseline: count measured swings with the metronome off, then recommend a preset.
+  const swingKey = tempo ? `${tempo.back.toFixed(4)}/${tempo.down.toFixed(4)}` : null
+  const isKept = !!swingKey && kept === swingKey
+  const summary = baseline.swings.length >= BASELINE_SWINGS ? summarize(baseline.swings.slice(0, BASELINE_SWINGS)) : null
+  const keepSwing = () => {
+    if (!tempo || isKept || summary) return
+    setBaseline((b) => ({ ...b, swings: [...b.swings, { back: tempo.back, down: tempo.down }] }))
+    setKept(swingKey)
+  }
+  const discardSwing = () => {
+    if (isKept) setBaseline((b) => ({ ...b, swings: b.swings.slice(0, -1) }))
+    setKept(null)
+    const fromCamera = video?.name === 'Recorded swing'
+    setResult(null)
+    if (video) closeVideo()
+    if (fromCamera) void openCamera()
+  }
+  const exitBaseline = () => {
+    setBaseline({ active: false, swings: [] })
+    setKept(null)
+  }
   const priority = checks && CHECK_ORDER.find((id) => !checks[id].ok)
   const camOn = !!cam && !video
   const statusText = playing
@@ -384,6 +427,34 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
 
   return (
     <div className="no-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+16px)]">
+      {/* Target tempo (shared with TRAIN) + baseline */}
+      <div className="flex items-center gap-1.5">
+        <span className="text-[9px] font-bold tracking-widest text-slate-500">TARGET</span>
+        <div className="no-scrollbar flex min-w-0 flex-1 gap-1 overflow-x-auto">
+          {[...PRESETS.full.map((p) => ({ id: p.id, label: p.id })), { id: 'custom', label: targetId === 'custom' ? `${custom.back}/${custom.down}` : 'CUSTOM' }].map((o) => (
+            <button
+              key={o.id}
+              onClick={() => onTarget(o.id)}
+              aria-pressed={targetId === o.id}
+              className={`shrink-0 rounded-full border px-2 py-1 text-[11px] font-bold tabular-nums ${
+                targetId === o.id ? 'border-neon bg-neon text-slate-950' : 'border-line bg-panel-2 text-slate-300'
+              }`}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+        <button
+          onClick={() => (baseline.active ? exitBaseline() : (setBaseline({ active: true, swings: [] }), setKept(null)))}
+          aria-pressed={baseline.active}
+          className={`shrink-0 rounded-full border px-2.5 py-1.5 text-[10px] font-bold tracking-wide ${
+            baseline.active ? 'border-sky-400 bg-sky-400/15 text-sky-300' : 'border-line bg-panel-2 text-slate-300'
+          }`}
+        >
+          BASELINE
+        </button>
+      </div>
+
       {/* Viewfinder */}
       <div className="relative h-[46vh] max-h-[400px] min-h-[260px] shrink-0 overflow-hidden rounded-2xl border border-line bg-[#0d141c]">
         {video && (
@@ -401,13 +472,16 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
               setHipX(dims.w * 0.55)
               setVideo((s) => s && { ...s, ...dims, frames: 1, frame: 0 })
               ensureDuration(v).then((d) => {
-                setVideo((s) => s && { ...s, frames: Math.max(1, Math.floor(d * FPS)), frame: 0 })
+                setVideo((s) => s && { ...s, frames: Math.max(1, Math.floor(d * s.fps)), frame: 0 })
                 runAuto(v, video.blob, leftHanded)
               })
             }}
             onTimeUpdate={(e) => {
-              const fr = Math.floor(e.currentTarget.currentTime * FPS)
-              setVideo((s) => (s && s.frame !== fr ? { ...s, frame: Math.min(s.frames - 1, fr) } : s))
+              const t = e.currentTarget.currentTime
+              setVideo((s) => {
+                const fr = s ? Math.min(s.frames - 1, Math.floor(t * s.fps)) : 0
+                return s && s.frame !== fr ? { ...s, frame: fr } : s
+              })
             }}
             onClick={(e) => !analyzing && (e.currentTarget.paused ? e.currentTarget.play() : e.currentTarget.pause())}
           />
@@ -416,7 +490,7 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
           <VideoOverlay
             w={video.w}
             h={video.h}
-            time={(video.frame + 0.5) / FPS}
+            time={(video.frame + 0.5) / video.fps}
             guides={guides && !analyzing}
             head={head}
             hipX={hipX}
@@ -507,10 +581,10 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
           {video ? 'VIDEO' : camOn ? (cam.rec ? 'REC' : 'CAMERA') : 'SIMULATED FEED'}
         </span>
         <span className="pointer-events-none absolute top-5 right-6 rounded bg-black/40 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
-          {(video ? video.frame / FPS : camOn ? cam.elapsed : clock).toFixed(camOn ? 1 : 3)}s
+          {(video ? video.frame / video.fps : camOn ? cam.elapsed : clock).toFixed(camOn ? 1 : 3)}s
         </span>
         <span className="pointer-events-none absolute bottom-5 left-6 rounded bg-black/40 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-          {FPS} FPS · Frame {index + 1}/{count}
+          {camOn ? 'LIVE' : `${Math.round(vfps)} FPS · Frame ${index + 1}/${count}`}
         </span>
         {markerAt(index) && (
           <span className={`pointer-events-none absolute right-6 bottom-5 rounded-full border border-current px-2 py-0.5 text-[10px] font-bold tracking-wider ${markerAt(index)!.text}`}>
@@ -577,6 +651,103 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
         )}
       </div>
 
+      {baseline.active && (
+        <div className="space-y-2 rounded-2xl border border-sky-400/40 bg-sky-400/[0.06] px-3 py-2.5">
+          <div className="flex items-center justify-between">
+            <div className="text-[10px] font-bold tracking-widest text-sky-300">FIND MY BASELINE · METRONOME MUTED</div>
+            <button onClick={exitBaseline} className="rounded-full px-2 text-[11px] font-semibold text-slate-400">
+              Exit
+            </button>
+          </div>
+          {summary ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-3 text-center">
+                <Metric label="AVG BACKSWING" value={`${summary.back.toFixed(1)}f`} sub={`${((summary.back / FPS) * 1000).toFixed(0)} ms`} />
+                <Metric label="AVG DOWNSWING" value={`${summary.down.toFixed(1)}f`} sub={`${((summary.down / FPS) * 1000).toFixed(0)} ms`} />
+                <Metric label="AVG RATIO" value={`${summary.ratio.toFixed(2)}:1`} sub="5 swings" tone={summary.ratio >= 2.7 && summary.ratio <= 3.3 ? 'text-neon' : 'text-amber'} />
+              </div>
+              <div className="text-sm font-bold text-slate-100">
+                {summary.title} → <span className="text-neon">{summary.rec.id}</span>
+              </div>
+              <p className="text-xs leading-relaxed text-slate-300">{summary.why}</p>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => onTarget(summary.rec.id)}
+                  disabled={targetId === summary.rec.id}
+                  className="flex-[2] rounded-full bg-gradient-to-b from-[#34d399] to-neon py-2.5 text-sm font-extrabold text-slate-950 disabled:from-transparent disabled:to-transparent disabled:text-neon disabled:ring-1 disabled:ring-neon/60"
+                >
+                  {targetId === summary.rec.id ? `✓ ${summary.rec.id} is your target` : `Set ${summary.rec.id} as My Target`}
+                </button>
+                <button
+                  onClick={() => {
+                    setBaseline({ active: true, swings: [] })
+                    setKept(null)
+                  }}
+                  className="flex-1 rounded-full border border-line bg-panel-2 py-2.5 text-sm font-semibold text-slate-200"
+                >
+                  Redo
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <div className="text-sm font-bold whitespace-nowrap text-slate-100 tabular-nums">
+                  Swing {Math.min(BASELINE_SWINGS, baseline.swings.length + (isKept ? 0 : 1))} of {BASELINE_SWINGS}
+                </div>
+                <div className="flex flex-1 justify-end gap-1">
+                  {Array.from({ length: BASELINE_SWINGS }, (_, i) => {
+                    const s = baseline.swings[i]
+                    return (
+                      <span
+                        key={i}
+                        className={`rounded-full px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${s ? 'bg-sky-400/20 text-sky-200' : 'border border-dashed border-slate-600 text-slate-600'}`}
+                      >
+                        {s ? `${(s.back / s.down).toFixed(1)}:1` : i + 1}
+                      </span>
+                    )
+                  })}
+                </div>
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {analyzing
+                  ? 'Measuring…'
+                  : tempo
+                    ? isKept
+                      ? 'Kept. Record or upload the next swing.'
+                      : 'Keep this swing, or discard a mis-hit and redo it.'
+                    : 'Hit a normal swing, no beeps: record or upload it.'}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={keepSwing}
+                  disabled={!tempo || isKept || analyzing}
+                  className="flex-1 rounded-full border border-neon/60 bg-emerald/10 py-2 text-xs font-bold text-neon disabled:opacity-40"
+                >
+                  ✓ Keep swing
+                </button>
+                <button
+                  onClick={discardSwing}
+                  disabled={!tempo && !video && !isKept}
+                  className="flex-1 rounded-full border border-line bg-panel-2 py-2 text-xs font-bold text-slate-200 disabled:opacity-40"
+                >
+                  ↺ Discard / Redo
+                </button>
+                <button
+                  onClick={() => {
+                    setBaseline({ active: true, swings: simulateSwings() })
+                    setKept(null)
+                  }}
+                  className="flex-1 rounded-full border border-sky-400/50 bg-panel-2 py-2 text-xs font-bold text-sky-300"
+                >
+                  Simulate 5 Swings
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Record controls / simulated swing presets */}
       {camOn ? (
         <button
@@ -611,9 +782,9 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
       {/* Measured tempo */}
       <div className="rounded-2xl border border-line bg-panel-2 px-3 py-2.5" aria-live="polite">
         <div className="grid grid-cols-3 text-center">
-          <Metric label="TEMPO RATIO" value={tempo ? `${(tempo.back / tempo.down).toFixed(2)}:1` : '-'} sub={tempo ? 'target 3:1' : ''} tone={verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : undefined} />
-          <Metric label="BACKSWING" value={tempo ? `${tempo.back.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.back * FPS)}f` : ''} />
-          <Metric label="DOWNSWING" value={tempo ? `${tempo.down.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.down * FPS)}f` : ''} />
+          <Metric label="TEMPO RATIO" value={tempo ? `${(tempo.back / tempo.down).toFixed(2)}:1` : '-'} sub="target 3:1" tone={verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : undefined} />
+          <Metric label="BACKSWING" value={tempo ? `${tempo.back.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.back * FPS)}f · target ${target.back}f` : `target ${target.back}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
+          <Metric label="DOWNSWING" value={tempo ? `${tempo.down.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.down * FPS)}f · target ${target.down}f` : `target ${target.down}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
         </div>
         <div className={`mt-1.5 truncate text-center text-[11px] font-semibold ${verdict && !analyzing ? (verdict.ok ? 'text-neon' : 'text-amber') : 'text-slate-500'}`}>
           {statusText}
@@ -621,18 +792,20 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
       </div>
 
       {/* Frame-by-frame scrubber */}
-      <div className={`space-y-2 ${scrubEnabled && !analyzing ? '' : 'pointer-events-none opacity-40'}`}>
+      <div className={`space-y-2 ${scrubEnabled && !analyzing && !camOn ? '' : 'pointer-events-none opacity-40'}`}>
         <div className="flex items-center gap-2">
           <button onClick={() => setIndex(index - 1)} className="rounded-full border border-line bg-panel-2 px-3 py-2 text-xs font-semibold whitespace-nowrap text-slate-200">
             ‹ Prev Frame
           </button>
           <div className="min-w-0 flex-1 text-center leading-tight">
             <div className="text-sm font-bold whitespace-nowrap text-slate-100 tabular-nums">
-              Frame {index + 1} / {count}
+              {camOn ? 'Frame – / –' : `Frame ${index + 1} / ${count}`}
             </div>
             <div className="truncate text-[10px] text-slate-400 tabular-nums">
-              {video
-                ? `${(index / FPS).toFixed(3)}s (${ms(index / FPS)})`
+              {camOn
+                ? 'Record a swing to review it'
+                : video
+                ? `${(index / video.fps).toFixed(2)}s · ${ms(index / video.fps)}`
                 : `${FRAME_NAMES[sel]} · ${result ? `${result.times[sel].toFixed(3)}s (${ms(result.times[sel])})` : '-'}`}
             </div>
           </div>
@@ -640,23 +813,52 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
             Next Frame ›
           </button>
         </div>
-        <input
-          type="range"
-          aria-label="Review frame"
-          className="slider w-full"
-          style={{ ['--fill' as string]: `${(index / Math.max(1, count - 1)) * 100}%` }}
-          min={0}
-          max={Math.max(0, count - 1)}
-          step={1}
-          value={index}
-          onChange={(e) => setIndex(Number(e.target.value))}
-        />
-        {video ? (
+        <div className="relative">
+          <input
+            type="range"
+            aria-label="Review frame"
+            className="slider w-full"
+            style={{ ['--fill' as string]: `${(index / Math.max(1, count - 1)) * 100}%` }}
+            min={0}
+            max={Math.max(0, count - 1)}
+            step={1}
+            value={index}
+            onChange={(e) => setIndex(Number(e.target.value))}
+          />
+          {video &&
+            MARKERS.map(
+              (m) =>
+                marks[m.id] !== null && (
+                  <span
+                    key={m.id}
+                    aria-hidden
+                    className={`pointer-events-none absolute top-1/2 h-4 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full ring-1 ring-panel ${m.bg}`}
+                    style={{ left: `calc(12px + (100% - 24px) * ${Math.min(1, frameOf(marks[m.id]!) / Math.max(1, count - 1))})` }}
+                  />
+                ),
+            )}
+        </div>
+        {(video || camOn) ? (
+          <>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[9px] font-bold tracking-widest text-slate-500">JUMP</span>
+            {MARKERS.map((m) => (
+              <button
+                key={m.id}
+                onClick={() => marks[m.id] !== null && seekVideo(frameOf(marks[m.id]!))}
+                disabled={marks[m.id] === null}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-full border border-line bg-panel-2 py-1 text-[10px] font-bold disabled:opacity-40 ${m.text}`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${m.bg}`} />
+                {m.tag[0] + m.tag.slice(1).toLowerCase()}
+              </button>
+            ))}
+          </div>
           <div className="grid grid-cols-3 gap-2">
             {MARKERS.map((m) => (
               <button
                 key={m.id}
-                onClick={() => setMarks((s) => ({ ...s, [m.id]: (index + 0.5) / FPS }))}
+                onClick={() => setMarks((s) => ({ ...s, [m.id]: (index + 0.5) / vfps }))}
                 className={`rounded-xl border border-line bg-panel-2 py-1.5 text-center leading-tight ${m.text}`}
               >
                 <div className="text-[10px] font-bold tracking-wider">SET {m.tag}</div>
@@ -666,6 +868,7 @@ export function AnalyzeView({ leftHanded }: { leftHanded: boolean }) {
               </button>
             ))}
           </div>
+          </>
         ) : (
           <div className="grid grid-cols-8 text-center">
             {Array.from({ length: FRAMES }, (_, i) => {
