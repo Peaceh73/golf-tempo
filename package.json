@@ -8,12 +8,15 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "android": "npm run build && cap sync android && cd android && ./gradlew assembleDebug"
+    "android": "npm run build && cap sync android && cd android && ./gradlew assembleDebug",
+    "predev": "node scripts/copy-mediapipe.mjs",
+    "prebuild": "node scripts/copy-mediapipe.mjs"
   },
   "dependencies": {
     "@capacitor-community/keep-awake": "^5.0.1",
     "@capacitor/android": "^6.2.1",
     "@capacitor/core": "^6.2.1",
+    "@mediapipe/tasks-vision": "^0.10.35",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

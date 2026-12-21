@@ -16,7 +16,6 @@ const HEAD_TOL = 11
 const HIP_NEED = 5
 const HANDS_NEED = 12
 const CM_PER_PX = 0.64
-export const cm = (px: number) => Math.round(Math.abs(px) * CM_PER_PX)
 
 export type Fault = 'none' | 'sway' | 'hang'
 export type CheckId = 'head' | 'hips' | 'hands'
@@ -60,8 +59,8 @@ export const handsAhead = (dx: number) => handsLead(dx) >= HANDS_NEED
 
 export interface Check {
   ok: boolean
-  /** Signed distance in cell px behind the message. */
-  px: number
+  /** Signed distance in cm behind the message (positive = toward the target). */
+  cm: number
 }
 export type Checks = Record<CheckId, Check>
 
@@ -97,24 +96,24 @@ export function analyze(preset: SimPreset): Analysis {
     down,
     ratio: back / down,
     checks: {
-      head: { ok: Math.abs(worst) <= HEAD_TOL, px: worst },
-      hips: { ok: hipReached(6, dxImpact), px: hipShift(6, dxImpact) },
-      hands: { ok: handsAhead(dxImpact), px: handsLead(dxImpact) },
+      head: { ok: Math.abs(worst) <= HEAD_TOL, cm: worst * CM_PER_PX },
+      hips: { ok: hipReached(6, dxImpact), cm: hipShift(6, dxImpact) * CM_PER_PX },
+      hands: { ok: handsAhead(dxImpact), cm: handsLead(dxImpact) * CM_PER_PX },
     },
   }
 }
 
-export function tempoVerdict(back: number, down: number) {
+export function tempoVerdict(back: number, down: number, tolerance = 0.15) {
   const ratio = back / down
-  if (Math.abs(ratio - 3) <= 0.15) return { text: 'Tempo on target: 3:1', ok: true }
+  if (Math.abs(ratio - 3) <= tolerance) return { text: 'Tempo on target: 3:1', ok: true }
   if (down * FPS < 7.5) return { text: 'Downswing rushed: smooth the transition', ok: false }
   if (back * FPS > 24.5) return { text: 'Backswing too slow: speed up the takeaway', ok: false }
   return { text: ratio > 3 ? 'Downswing too quick' : 'Backswing too quick', ok: false }
 }
 
 /** What happened / ball flight / feel, for a check result. */
-export function coaching(id: CheckId, { ok, px }: Check): { what: string; flight: string; fix: string } {
-  const n = cm(px)
+export function coaching(id: CheckId, { ok, cm }: Check): { what: string; flight: string; fix: string } {
+  const n = Math.round(Math.abs(cm))
   if (id === 'head')
     return ok
       ? {
@@ -123,7 +122,7 @@ export function coaching(id: CheckId, { ok, px }: Check): { what: string; flight
           fix: 'Keep turning around your spine with the same quiet head',
         }
       : {
-          what: `Head swayed ${n} cm away from target in backswing`,
+          what: `Head moved ${n} cm ${cm < 0 ? 'away from' : 'toward'} the target during the swing`,
           flight: 'Causes inconsistent low-point control (fat or thin shots)',
           fix: 'Feel your lead shoulder turn down under your chin while keeping your head centered',
         }
@@ -136,7 +135,7 @@ export function coaching(id: CheckId, { ok, px }: Check): { what: string; flight
         }
       : {
           what:
-            px > 0 ? `Lead hip moved only ${n} cm past the hip line at impact` : `Lead hip finished ${n} cm short of the hip line at impact`,
+            cm > 0 ? `Lead hip moved only ${n} cm past the hip line at impact` : `Lead hip finished ${n} cm short of the hip line at impact`,
           flight: 'Weight stays back: low point behind the ball, thin or fat shots and a high, weak flight',
           fix: 'Start the downswing with a small bump of the lead hip toward the target, then rotate',
         }
@@ -147,7 +146,7 @@ export function coaching(id: CheckId, { ok, px }: Check): { what: string; flight
         fix: 'Keep the handle leading the clubhead through the strike',
       }
     : {
-        what: px > 0 ? `Hands only ${n} cm ahead of the ball at impact` : `Hands ${n} cm behind the ball at impact`,
+        what: cm > 0 ? `Hands only ${n} cm ahead of the ball at impact` : `Hands ${n} cm behind the ball at impact`,
         flight: 'Adds loft and flips the face: high, weak shots and poor distance control',
         fix: 'Feel a flat lead wrist and the handle leading the clubhead into the ball',
       }

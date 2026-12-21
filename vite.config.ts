@@ -29,6 +29,14 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,webp,wav,webmanifest}'],
+        globIgnores: ['mediapipe/**'],
+        runtimeCaching: [
+          {
+            urlPattern: /\/(mediapipe|models)\//,
+            handler: 'CacheFirst',
+            options: { cacheName: 'pose-engine', expiration: { maxEntries: 8 } },
+          },
+        ],
       },
     }),
   ],
