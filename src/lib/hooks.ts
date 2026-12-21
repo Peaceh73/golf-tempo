@@ -66,3 +66,24 @@ export function useWakeLock(active: boolean) {
 
   return locked
 }
+
+/** Phone tilt while held upright: `roll` is the left/right lean, `pitch` the forward/back lean from vertical (degrees). */
+export function useLevel(active: boolean) {
+  const [level, setLevel] = useState<{ roll: number; pitch: number } | null>(null)
+  useEffect(() => {
+    if (!active) return
+    const on = (e: DeviceMotionEvent) => {
+      const g = e.accelerationIncludingGravity
+      if (!g || g.x === null || g.y === null || g.z === null) return
+      const roll = (Math.atan2(g.x, g.y) * 180) / Math.PI
+      const pitch = (Math.atan2(g.z, Math.hypot(g.x, g.y)) * 180) / Math.PI
+      setLevel((l) => (l && Math.abs(l.roll - roll) < 0.5 && Math.abs(l.pitch - pitch) < 0.5 ? l : { roll, pitch }))
+    }
+    window.addEventListener('devicemotion', on)
+    return () => {
+      window.removeEventListener('devicemotion', on)
+      setLevel(null)
+    }
+  }, [active])
+  return level
+}

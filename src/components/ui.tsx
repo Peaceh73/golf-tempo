@@ -41,7 +41,7 @@ export function Chip({ active, children, onClick, label }: { active?: boolean; c
       onClick={onClick}
       aria-pressed={active}
       aria-label={label}
-      className={`shrink-0 rounded-full border px-3 py-1.5 text-[13px] font-semibold tabular-nums transition-all ${
+      className={`shrink-0 rounded-full border px-2.5 py-1.5 text-[13px] font-semibold tabular-nums transition-all ${
         active
           ? 'border-neon bg-neon text-slate-950 shadow-[0_0_18px_rgba(34,197,94,0.55)]'
           : 'border-line bg-panel-2 text-slate-200 hover:border-slate-500'

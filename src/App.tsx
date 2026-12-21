@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnalyzeView } from './components/AnalyzeView'
+import { HistoryView } from './components/HistoryView'
+import { loadVideo, type SwingEntry } from './lib/history'
 import { SimMicPanel } from './components/SimMic'
 import { SwingVisual, type Phase } from './components/SwingVisual'
 import { FINISH_SEC, framesAt } from './lib/sprite'
@@ -39,6 +41,8 @@ interface Settings {
   btOffsetMs: number
   btProfile: BtProfile
   btCustomMs: number
+  countIn: 0 | 2 | 4
+  toneEvery: 1 | 2 | 3
 }
 
 const BT_OFFSET_LIMITS = [-50, 400] as const
@@ -78,6 +82,8 @@ const DEFAULTS: Settings = {
   btOffsetMs: 130,
   btProfile: 'custom',
   btCustomMs: 130,
+  countIn: 0,
+  toneEvery: 1,
 }
 
 export default function App() {
@@ -92,9 +98,16 @@ export default function App() {
   const [shownStep, setShownStep] = useState<number | null>(null)
   const stepTimer = useRef(0)
   const [micOpen, setMicOpen] = useState(false)
-  const [tab, setTab] = useState<'train' | 'analyze'>('train')
+  const [tab, setTab] = useState<'train' | 'analyze' | 'history'>('train')
+  const [incoming, setIncoming] = useState<{ blob: Blob; entry: SwingEntry } | null>(null)
+  const openSaved = async (entry: SwingEntry) => {
+    const blob = await loadVideo(entry.id)
+    if (!blob) return alert('This video is no longer stored on the phone.')
+    setIncoming({ blob, entry })
+    setTab('analyze')
+  }
   const [loopOpen, setLoopOpen] = useState(false)
-  const awake = useWakeLock(running)
+  const awake = useWakeLock(true)
 
   const { mode } = settings
   const presetId = settings.preset[mode]
@@ -112,6 +125,7 @@ export default function App() {
 
   useEffect(() => engine.setTempo(tempo), [engine, tempo])
   useEffect(() => engine.setLoop(loop.seconds), [engine, loop.seconds])
+  useEffect(() => engine.setPractice(settings.countIn, settings.toneEvery), [engine, settings.countIn, settings.toneEvery])
   useEffect(() => void engine.setSound(settings.sound), [engine, settings.sound])
   useEffect(() => engine.setVolume(settings.volume, settings.muted), [engine, settings.volume, settings.muted])
   useEffect(() => {
@@ -192,7 +206,7 @@ export default function App() {
     exitStep()
     setMicOpen((o) => !o)
   }
-  const switchTab = (t: 'train' | 'analyze') => {
+  const switchTab = (t: 'train' | 'analyze' | 'history') => {
     if (running) {
       engine.stop()
       setRunning(false)
@@ -226,10 +240,11 @@ export default function App() {
               options={[
                 { id: 'train', label: 'TRAIN' },
                 { id: 'analyze', label: 'ANALYZE' },
+                { id: 'history', label: 'HISTORY' },
               ]}
             />
           </div>
-          {awake && (
+          {awake && running && (
             <div className="absolute top-[calc(env(safe-area-inset-top)+18px)] right-4 flex items-center gap-1 text-[9px] font-semibold tracking-wider text-emerald" title="Screen wake lock active">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald" />
               AWAKE
@@ -237,13 +252,19 @@ export default function App() {
           )}
         </header>
 
-        {tab === 'analyze' ? (
+        {tab === 'history' ? (
+          <HistoryView mode={mode} onOpen={openSaved} />
+        ) : tab === 'analyze' ? (
           <AnalyzeView
             leftHanded={settings.handed === 'left'}
-            targetId={settings.preset.full}
-            target={settings.preset.full === 'custom' ? settings.custom.full : (PRESETS.full.find((p) => p.id === settings.preset.full) ?? PRESETS.full[2])}
-            custom={settings.custom.full}
-            onTarget={(id) => update({ preset: { ...settings.preset, full: id } })}
+            mode={mode}
+            onMode={(m) => update({ mode: m })}
+            targetId={presetId}
+            target={tempo}
+            custom={custom}
+            onTarget={selectPreset}
+            incoming={incoming}
+            onIncoming={() => setIncoming(null)}
           />
         ) : (
         <>
@@ -340,15 +361,11 @@ export default function App() {
           </div>
           <div className="no-scrollbar overflow-x-auto px-3">
             <div className="mx-auto flex w-max items-center gap-1.5">
-            {PRESETS[mode].map((p, i) => (
-              <div key={p.id} className="flex items-center gap-1.5">
-                {i > 0 && <span className="h-1 w-1 shrink-0 rounded-full bg-slate-600" />}
-                <Chip active={presetId === p.id} onClick={() => selectPreset(p.id)} label={`${p.back} over ${p.down} frames`}>
-                  {p.id}
-                </Chip>
-              </div>
+            {PRESETS[mode].map((p) => (
+              <Chip key={p.id} active={presetId === p.id} onClick={() => selectPreset(p.id)} label={`${p.back} over ${p.down} frames`}>
+                {p.id}
+              </Chip>
             ))}
-            <span className="h-1 w-1 shrink-0 rounded-full bg-slate-600" />
             <Chip
               active={presetId === 'custom'}
               onClick={() => {
@@ -429,7 +446,19 @@ export default function App() {
               {running ? 'STOP' : 'START TEMPO'}
             </button>
 
-            <div className="flex w-[84px] shrink-0 justify-end">
+            <div className="flex w-[84px] shrink-0 items-center justify-end gap-1">
+              <button
+                onClick={() => update({ countIn: settings.countIn === 0 ? 4 : settings.countIn === 4 ? 2 : 0 })}
+                aria-label="Count-in"
+                title="Count-in before each swing"
+                className={`rounded-full border px-1.5 py-1 text-[9px] leading-tight font-bold tracking-wide ${
+                  settings.countIn ? 'border-sky-400/60 bg-sky-400/10 text-sky-300' : 'border-line text-slate-400'
+                }`}
+              >
+                COUNT
+                <br />
+                {settings.countIn ? `${5 - settings.countIn}–4` : 'OFF'}
+              </button>
               <button
                 onClick={() => setSheet('sound')}
                 aria-label="Sound settings"
@@ -545,7 +574,7 @@ export default function App() {
           </div>
         </Sheet>
 
-        <Sheet open={sheet === 'sound'} onClose={() => setSheet(null)} title="Sound">
+        <Sheet open={sheet === 'sound'} onClose={() => setSheet(null)} title="Sound & practice">
           <div className="space-y-2" role="radiogroup" aria-label="Sound set">
             {SOUND_OPTIONS.map((o) => {
               const on = settings.sound === o.id
@@ -591,6 +620,40 @@ export default function App() {
               >
                 Preview cues
               </button>
+            </div>
+          </div>
+          <div className="mt-5 space-y-3 border-t border-line/70 pt-4">
+            <div>
+              <div className="mb-1.5 text-xs font-semibold tracking-wider text-slate-400">COUNT-IN BEFORE EACH SWING</div>
+              <Segmented
+                label="Count-in"
+                value={String(settings.countIn) as '0' | '2' | '4'}
+                onChange={(v) => update({ countIn: Number(v) as Settings['countIn'] })}
+                options={[
+                  { id: '0', label: 'OFF' },
+                  { id: '2', label: '3 · 4' },
+                  { id: '4', label: '1 · 2 · 3 · 4' },
+                ]}
+              />
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                Counts are one backswing apart ({fmtSec(backSec)} at {tempo.back}/{tempo.down}); start your takeaway on the next beat, with the first tone.
+              </p>
+            </div>
+            <div>
+              <div className="mb-1.5 text-xs font-semibold tracking-wider text-slate-400">SWING TONES (FADE-OUT REPS)</div>
+              <Segmented
+                label="Swing tones"
+                value={String(settings.toneEvery) as '1' | '2' | '3'}
+                onChange={(v) => update({ toneEvery: Number(v) as Settings['toneEvery'] })}
+                options={[
+                  { id: '1', label: 'EVERY SWING' },
+                  { id: '2', label: 'EVERY 2ND' },
+                  { id: '3', label: 'EVERY 3RD' },
+                ]}
+              />
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                On silent swings only the count-in and the golfer run, so you keep the rhythm yourself.
+              </p>
             </div>
           </div>
         </Sheet>

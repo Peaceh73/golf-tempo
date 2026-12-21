@@ -18,14 +18,18 @@ import {
   type Checks,
   type SimPreset,
 } from '../lib/analysis'
-import { ensureDuration, frameDuration, trackVideo, type PoseSample } from '../lib/pose'
-import { findStrikes, watchStrikes } from '../lib/strike'
-import { detectSwing, type SwingResult } from '../lib/swingDetect'
+import { ensureDuration, type PoseSample } from '../lib/pose'
+import { watchStrikes } from '../lib/strike'
+import { type SwingMark, type SwingResult } from '../lib/swingDetect'
+import { analyzeClip, ClipError } from '../lib/analyzeClip'
+import { addSwing, updateSwing, type SwingEntry } from '../lib/history'
+import { CompareView } from './CompareView'
+import { REF_EVENTS } from '../lib/reference'
 import { VideoOverlay } from './VideoOverlay'
 import { CELL_H, CELL_W, FRAMES, framesAt } from '../lib/sprite'
-import { FPS, PRESETS, type Tempo } from '../lib/tempo'
+import { FPS, MODE_RATIO, PRESETS, type Mode, type Tempo } from '../lib/tempo'
 import { BASELINE_SWINGS, gradeTempo, simulateSwings, summarize, type SwingTime } from '../lib/baseline'
-import { usePersistentState } from '../lib/hooks'
+import { useLevel, usePersistentState } from '../lib/hooks'
 import { SpriteFrame } from './Sprite'
 import { Sheet } from './ui'
 
@@ -39,6 +43,19 @@ const IDLE = '#94A3B8'
 type Marker = 'start' | 'top' | 'impact'
 const REF_NAME = 'Reference swing · 21/7 (face-on)'
 const REF_TEMPO: Tempo = { back: 21, down: 7 }
+type Source = 'camera' | 'upload' | 'ref' | 'history' | 'session'
+type Events = { start: number; top: number; impact: number }
+
+interface SessionClip {
+  n: number
+  blob: Blob
+  status: 'analyzing' | 'done' | 'failed'
+  ratio?: number
+  ok?: boolean
+  entryId?: string
+}
+/** Hands-free session: a segment with no strike for this long is dropped and recording restarts. */
+const SESSION_SEGMENT_SEC = 45
 
 const MARKERS: { id: Marker; tag: string; text: string; bg: string }[] = [
   { id: 'start', tag: 'START', text: 'text-sky-300', bg: 'bg-sky-400' },
@@ -60,6 +77,11 @@ interface VideoState {
   fps: number
   w: number
   h: number
+  source: Source
+  /** History entry this clip is saved as. */
+  entryId?: string
+  /** Hand-corrected marks to restore after analysis (from history). */
+  fixed?: Events
 }
 
 type AutoState =
@@ -82,20 +104,29 @@ const REC_TYPES = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', '
 
 const FAIL_TEXT: Record<string, string> = {
   'no-body': 'No golfer found: keep your whole body in view',
-  'no-swing': 'No full swing found: mark Start, Top and Impact below',
+  'no-swing': 'No swing found: mark Start, Top and Impact below',
   engine: 'Swing analysis unavailable: mark Start, Top and Impact below',
 }
 
 interface Props {
   leftHanded: boolean
-  /** Target full-swing preset id ('24/8', … or 'custom'), shared with TRAIN. */
+  /** Full swing (3:1) or short game / putting (2:1), shared with TRAIN. */
+  mode: Mode
+  onMode: (m: Mode) => void
+  /** Target preset id for the mode ('24/8', … or 'custom'), shared with TRAIN. */
   targetId: string
   target: Tempo
   custom: Tempo
   onTarget: (id: string) => void
+  /** Saved swing to open (from HISTORY). */
+  incoming: { blob: Blob; entry: SwingEntry } | null
+  onIncoming: () => void
 }
 
-export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: Props) {
+export function AnalyzeView({ leftHanded, mode, onMode, targetId, target, custom, onTarget, incoming, onIncoming }: Props) {
+  const modeRef = useRef(mode)
+  modeRef.current = mode
+  const want = MODE_RATIO[mode]
   const [result, setResult] = useState<Analysis | null>(null)
   const [playing, setPlaying] = useState<SimPreset | null>(null)
   const [live, setLive] = useState<{ frames: [number, number, number]; t: number; headLeft: boolean }>({
@@ -125,6 +156,35 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
   const videoRef = useRef<HTMLVideoElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const drag = useRef<null | 'head' | 'radius' | 'hip'>(null)
+  const [compare, setCompare] = useState(false)
+  const [session, setSession] = useState<{ on: boolean; clips: SessionClip[] }>({ on: false, clips: [] })
+  const sessionRef = useRef<{ on: boolean; rec: MediaRecorder | null; keep: boolean; timer: number; stopWatch: (() => void) | null; queue: Promise<void>; n: number }>({
+    on: false,
+    rec: null,
+    keep: false,
+    timer: 0,
+    stopWatch: null,
+    queue: Promise.resolve(),
+    n: 0,
+  })
+  const sessionVideoRef = useRef<HTMLVideoElement>(null)
+  const savedFor = useRef<string | null>(null)
+  const level = useLevel(!!cam && !video)
+  const leftyRef = useRef(leftHanded)
+  leftyRef.current = leftHanded
+  const targetRef = useRef({ id: targetId, tempo: target })
+  targetRef.current = { id: targetId, tempo: target }
+  useEffect(() => () => stopSession(), [])
+
+  useEffect(() => {
+    if (!incoming) return
+    const { entry, blob } = incoming
+    modeRef.current = entry.mode
+    if (entry.mode !== mode) onMode(entry.mode)
+    closeCamera()
+    openVideo(blob, entry.name, 'history', { entryId: entry.id, fixed: entry.impactFrom === 'manual' ? entry.events : undefined })
+    onIncoming()
+  }, [incoming]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!playing) return
@@ -171,63 +231,32 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
   }, [recording])
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  const runAuto = useCallback(async (v: HTMLVideoElement, blob: Blob, lefty: boolean) => {
+  const runAuto = useCallback(async (v: HTMLVideoElement, blob: Blob, lefty: boolean, fixed?: Events) => {
     abortRef.current?.abort()
     const ac = new AbortController()
     abortRef.current = ac
     const { signal } = ac
-    const say = (step: string, progress: number) => !signal.aborted && setAuto({ status: 'running', step, progress })
-    let samples: PoseSample[] = []
     try {
-      say('Listening for the strike', 0)
-      const [dur, strikes] = await Promise.all([ensureDuration(v), findStrikes(blob)])
-      const frame = await frameDuration(v)
-      const n = Math.max(1, Math.round(dur / frame))
-      setVideo((s) => s && { ...s, fps: 1 / frame, frames: n, frame: Math.min(n - 1, Math.floor(v.currentTime / frame)) })
-      // Coarse pass (~10 per second) to find the swing, then every frame across it.
-      const from = strikes.length ? Math.max(0, strikes[0] - 3.5) : 0
-      const to = strikes.length ? Math.min(dur, strikes[strikes.length - 1] + 1) : dur
-      const coarseStep = to - from > 20 ? 0.15 : 0.1
-      say('Finding your swing', 0)
-      const coarse = await trackVideo(v, {
-        from,
-        to,
-        frame,
-        stride: Math.max(1, Math.round(coarseStep / frame)),
+      const { result: res, samples } = await analyzeClip(v, blob, {
+        leftHanded: lefty,
+        short: modeRef.current === 'short',
         signal,
-        onProgress: (p) => say('Finding your swing', p * 0.4),
+        onProgress: (step, progress) => setAuto({ status: 'running', step, progress }),
+        onFrames: (fps, n) => setVideo((s) => s && { ...s, fps, frames: n, frame: Math.min(n - 1, Math.floor(v.currentTime * fps)) }),
       })
-      samples = coarse
-      const rough = detectSwing(coarse, strikes, lefty)
-      if (typeof rough === 'string') throw new Error(rough)
-      const f0 = Math.max(0, rough.events.start - 0.6)
-      const f1 = Math.min(dur, rough.events.impact + 0.4)
-      const fine = await trackVideo(v, {
-        from: f0,
-        to: f1,
-        frame,
-        stride: Math.max(1, Math.round(1 / 120 / frame)),
-        signal,
-        onProgress: (p) => say('Tracking your body', 0.4 + p * 0.6),
-      })
-      samples = [...coarse.filter((s) => s.t < f0 || s.t > f1), ...fine].sort((a, b) => a.t - b.t)
-      const res = detectSwing(samples, strikes, lefty)
-      if (typeof res === 'string') throw new Error(res)
       if (signal.aborted) return
-      if (import.meta.env.DEV) Object.assign(window, { __swing: { samples, strikes, result: res } })
+      if (import.meta.env.DEV) Object.assign(window, { __swing: { samples, result: res } })
       setAuto({ status: 'done', result: res, samples })
-      setMarks({ start: res.events.start, top: res.events.top, impact: res.events.impact })
+      setMarks(fixed ?? { start: res.events.start, top: res.events.top, impact: res.events.impact })
       setHead(res.ref.head)
       setHipX(res.ref.hipX)
-      v.currentTime = res.events.impact
+      v.currentTime = fixed?.impact ?? res.events.impact
     } catch (e) {
       if (signal.aborted) return
-      const reason = e instanceof Error && FAIL_TEXT[e.message] ? e.message : 'engine'
-      if (import.meta.env.DEV) {
-        console.warn('Swing analysis failed', e)
-        Object.assign(window, { __swing: { samples, error: String(e) } })
-      }
-      setAuto({ status: 'failed', reason, samples })
+      const err = e instanceof ClipError ? e : new ClipError('engine', [])
+      if (import.meta.env.DEV) Object.assign(window, { __swing: { samples: err.samples, error: String(e) } })
+      setAuto({ status: 'failed', reason: FAIL_TEXT[err.message] ? err.message : 'engine', samples: err.samples })
+      if (fixed) setMarks(fixed)
     }
   }, [])
 
@@ -242,18 +271,20 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
     setPlaying(p)
   }
 
-  const openVideo = (blob: Blob | undefined, name = 'Video') => {
+  const openVideo = (blob: Blob | undefined, name = 'Video', source: Source = 'upload', extra: Pick<VideoState, 'entryId' | 'fixed'> = {}) => {
     if (!blob) return
+    setCompare(false)
     abortRef.current?.abort()
     setPlaying(null)
     setResult(null)
     setCard(null)
     setAuto(null)
     setMarks({ start: null, top: null, impact: null })
-    setVideo({ url: URL.createObjectURL(blob), name, blob, frames: 1, frame: 0, fps: FPS, w: 0, h: 0 })
+    setVideo({ url: URL.createObjectURL(blob), name, blob, frames: 1, frame: 0, fps: FPS, w: 0, h: 0, source, ...extra })
   }
   const closeVideo = () => {
     abortRef.current?.abort()
+    setCompare(false)
     setAuto(null)
     setCard(null)
     setVideo(null)
@@ -275,7 +306,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
     setPlaying(null)
     setResult(null)
     try {
-      const video = { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60 } }
+      const video = { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 120 } }
       const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
       // Without a microphone, record video only (impact then comes from the hand path).
       const s = await navigator.mediaDevices
@@ -289,6 +320,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
     }
   }
   const closeCamera = () => {
+    stopSession()
     if (cam?.rec && cam.rec.state !== 'inactive') {
       cam.rec.ondataavailable = null
       cam.rec.onstop = null
@@ -316,13 +348,122 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
       stopWatchRef.current = null
       const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' })
       setCam(null)
-      openVideo(blob, 'Recorded swing')
+      openVideo(blob, 'Recorded swing', 'camera')
     }
     stopWatchRef.current?.()
     if (cam.stream.getAudioTracks().length) stopWatchRef.current = watchStrikes(cam.stream, () => setTimeout(stopRecording, AFTER_STRIKE_MS))
     rec.start(250)
     setTimeout(stopRecording, MAX_REC_SEC * 1000)
     setCam({ ...cam, rec, startedAt: performance.now(), elapsed: 0 })
+  }
+
+  /** Analyzes one hands-free clip in the background and saves it to history. */
+  const analyzeSessionClip = (clip: SessionClip) => {
+    const s = sessionRef.current
+    s.queue = s.queue.then(async () => {
+      const v = sessionVideoRef.current
+      const patch = (p: Partial<SessionClip>) => setSession((x) => ({ ...x, clips: x.clips.map((c) => (c.n === clip.n ? { ...c, ...p } : c)) }))
+      if (!v) return patch({ status: 'failed' })
+      const url = URL.createObjectURL(clip.blob)
+      try {
+        v.src = url
+        await new Promise((r) => (v.onloadedmetadata = r))
+        const m = modeRef.current
+        const { result: res } = await analyzeClip(v, clip.blob, { leftHanded: leftyRef.current, short: m === 'short', signal: new AbortController().signal })
+        const g = gradeTempo(res.back, res.down, targetRef.current.tempo, MODE_RATIO[m])
+        const entryId = await addSwing(
+          {
+            mode: m,
+            target: targetRef.current.id,
+            back: res.back,
+            down: res.down,
+            events: { start: res.events.start, top: res.events.top, impact: res.events.impact },
+            impactFrom: res.events.impactFrom,
+            unsure: res.unsure,
+            checks: res.checks && { head: res.checks.head.ok, hips: res.checks.hips.ok, hands: res.checks.hands.ok },
+            source: 'session',
+            name: `Session swing ${clip.n}`,
+          },
+          clip.blob,
+        )
+        patch({ status: 'done', ratio: res.ratio, ok: g.ok, entryId })
+        if (m === 'full')
+          setBaseline((b) => (b.active && b.swings.length < BASELINE_SWINGS ? { ...b, swings: [...b.swings, { back: res.back, down: res.down }] } : b))
+      } catch {
+        patch({ status: 'failed' })
+      } finally {
+        v.removeAttribute('src')
+        URL.revokeObjectURL(url)
+      }
+    })
+  }
+  const nextSegment = () => {
+    const s = sessionRef.current
+    if (!s.on || !cam) return
+    const mimeType = REC_TYPES.find((m) => MediaRecorder.isTypeSupported(m))
+    const rec = new MediaRecorder(cam.stream, { mimeType, videoBitsPerSecond: 8_000_000 })
+    const chunks: Blob[] = []
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data)
+    rec.onstop = () => {
+      clearTimeout(s.timer)
+      if (s.keep) {
+        const clip: SessionClip = { n: ++s.n, blob: new Blob(chunks, { type: rec.mimeType || 'video/webm' }), status: 'analyzing' }
+        setSession((x) => ({ ...x, clips: [clip, ...x.clips] }))
+        analyzeSessionClip(clip)
+      }
+      s.rec = null
+      nextSegment()
+    }
+    s.keep = false
+    s.rec = rec
+    rec.start(250)
+    s.timer = window.setTimeout(() => rec.state === 'recording' && rec.stop(), SESSION_SEGMENT_SEC * 1000)
+  }
+  const startSession = () => {
+    if (!cam || cam.rec) return
+    const s = sessionRef.current
+    s.on = true
+    setSession({ on: true, clips: [] })
+    s.n = 0
+    if (cam.stream.getAudioTracks().length)
+      s.stopWatch = watchStrikes(cam.stream, () => {
+        const rec = s.rec
+        if (!rec || s.keep) return
+        s.keep = true
+        clearTimeout(s.timer)
+        s.timer = window.setTimeout(() => rec.state === 'recording' && rec.stop(), AFTER_STRIKE_MS)
+      })
+    nextSegment()
+  }
+  function stopSession() {
+    const s = sessionRef.current
+    if (!s.on) return
+    s.on = false
+    clearTimeout(s.timer)
+    s.stopWatch?.()
+    s.stopWatch = null
+    if (s.rec && s.rec.state !== 'inactive') {
+      s.rec.onstop = null
+      s.rec.stop()
+    }
+    s.rec = null
+    setSession((x) => ({ ...x, on: false }))
+  }
+  const openSessionClip = (c: SessionClip) => {
+    if (c.status === 'analyzing') return
+    closeCamera()
+    openVideo(c.blob, `Session swing ${c.n}`, 'session', { entryId: c.entryId })
+  }
+  const changeMode = (m: Mode) => {
+    if (m === mode) return
+    onMode(m)
+    modeRef.current = m
+    if (m === 'short' && baseline.active) exitBaseline()
+    const v = videoRef.current
+    if (video && v && video.source !== 'ref') {
+      setMarks({ start: null, top: null, impact: null })
+      runAuto(v, video.blob, leftHanded)
+    }
   }
 
   // Current sprite pose and fault shift.
@@ -388,9 +529,41 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
       : null
   const tempo = video ? videoTempo : result && { back: result.back, down: result.down }
   // The bundled test clip is a 21/7 tour reference: grade it against 21/7 without touching the user's target.
-  const isRef = video?.name === REF_NAME
+  const isRef = video?.source === 'ref'
   const grading = isRef ? REF_TEMPO : target
-  const verdict = tempo && gradeTempo(tempo.back, tempo.down, grading)
+  const verdict = tempo && gradeTempo(tempo.back, tempo.down, grading, isRef ? 3 : want)
+
+  // History: save each analyzed recording or upload once; hand corrections update it.
+  useEffect(() => {
+    if (!video || !autoResult || video.entryId || (video.source !== 'camera' && video.source !== 'upload') || savedFor.current === video.url) return
+    savedFor.current = video.url
+    const url = video.url
+    const res = autoResult
+    void addSwing(
+      {
+        mode,
+        target: targetId,
+        back: res.back,
+        down: res.down,
+        events: { start: res.events.start, top: res.events.top, impact: res.events.impact },
+        impactFrom: res.events.impactFrom,
+        unsure: res.unsure,
+        checks: res.checks && { head: res.checks.head.ok, hips: res.checks.hips.ok, hands: res.checks.hands.ok },
+        source: video.source,
+        name: video.source === 'camera' ? 'Recorded swing' : video.name,
+      },
+      video.blob,
+    ).then((id) => setVideo((s) => (s && s.url === url ? { ...s, entryId: id } : s)))
+  }, [video, autoResult, mode, targetId])
+  const entryId = video?.entryId
+  useEffect(() => {
+    if (!entryId || !videoTempo || !autoResult) return
+    const { start, top, impact } = marks as Events
+    const ev = autoResult.events
+    if (Math.abs(start - ev.start) < 1e-6 && Math.abs(top - ev.top) < 1e-6 && Math.abs(impact - ev.impact) < 1e-6) return
+    updateSwing(entryId, { back: videoTempo.back, down: videoTempo.down, events: { start, top, impact }, impactFrom: 'manual', unsure: [] })
+  }, [entryId, marks]) // eslint-disable-line react-hooks/exhaustive-deps
+  const unsure: SwingMark[] = autoResult && video?.fixed === undefined ? autoResult.unsure.filter((m) => autoResult.events[m] === marks[m]) : []
 
   // Baseline: count measured swings with the metronome off, then recommend a preset.
   const swingKey = tempo ? `${tempo.back.toFixed(4)}/${tempo.down.toFixed(4)}` : null
@@ -404,7 +577,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
   const discardSwing = () => {
     if (isKept) setBaseline((b) => ({ ...b, swings: b.swings.slice(0, -1) }))
     setKept(null)
-    const fromCamera = video?.name === 'Recorded swing'
+    const fromCamera = video?.source === 'camera'
     setResult(null)
     if (video) closeVideo()
     if (fromCamera) void openCamera()
@@ -415,9 +588,12 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
   }
   const priority = checks && CHECK_ORDER.find((id) => !checks[id].ok)
   const camOn = !!cam && !video
+  const unsureText = unsure.length ? ` · check ${unsure.map((m) => MARKERS.find((k) => k.id === m)!.tag.toLowerCase()).join(' & ')}?` : ''
   const statusText = playing
     ? 'Recording simulated swing…'
-    : cam?.rec
+    : session.on
+      ? 'Hands-free: just hit balls, each swing is saved automatically'
+      : cam?.rec
       ? 'Recording… stops by itself after impact'
       : camOn
         ? 'Face the camera, whole body and ball in view, then tap REC'
@@ -426,7 +602,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
           : auto?.status === 'failed'
             ? FAIL_TEXT[auto.reason]
             : verdict
-              ? `${verdict.text}${autoResult ? (autoResult.events.impactFrom === 'sound' ? ' · impact by sound' : ' · impact by motion') : ''}`
+              ? `${verdict.text}${autoResult && !video?.fixed ? (autoResult.events.impactFrom === 'sound' ? ' · impact by sound' : ' · impact by motion') : ''}${unsureText}`
               : video
                 ? 'Mark the Start, Top and Impact frames below'
                 : 'No swing recorded yet'
@@ -435,9 +611,17 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
     <div className="no-scrollbar flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+16px)]">
       {/* Target tempo (shared with TRAIN) + baseline */}
       <div className="flex items-center gap-1.5">
-        <span className="text-[9px] font-bold tracking-widest text-slate-500">TARGET</span>
+        <button
+          onClick={() => changeMode(mode === 'full' ? 'short' : 'full')}
+          aria-label={`Swing type: ${mode === 'full' ? 'full swing 3:1' : 'short game and putting 2:1'}. Tap to switch.`}
+          className={`shrink-0 rounded-full border px-2 py-1 text-[10px] leading-tight font-bold ${
+            mode === 'full' ? 'border-line bg-panel-2 text-slate-200' : 'border-sky-400/60 bg-sky-400/10 text-sky-300'
+          }`}
+        >
+          {mode === 'full' ? 'FULL 3:1' : 'SHORT 2:1'}
+        </button>
         <div className="no-scrollbar flex min-w-0 flex-1 gap-1 overflow-x-auto">
-          {[...PRESETS.full.map((p) => ({ id: p.id, label: p.id })), { id: 'custom', label: targetId === 'custom' ? `${custom.back}/${custom.down}` : 'CUSTOM' }].map((o) => (
+          {[...PRESETS[mode].map((p) => ({ id: p.id, label: p.id })), { id: 'custom', label: targetId === 'custom' ? `${custom.back}/${custom.down}` : 'CUSTOM' }].map((o) => (
             <button
               key={o.id}
               onClick={() => onTarget(o.id)}
@@ -451,7 +635,12 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
           ))}
         </div>
         <button
-          onClick={() => (baseline.active ? exitBaseline() : (setBaseline({ active: true, swings: [] }), setKept(null)))}
+          onClick={() => {
+            if (baseline.active) return exitBaseline()
+            changeMode('full')
+            setBaseline({ active: true, swings: [] })
+            setKept(null)
+          }}
           aria-pressed={baseline.active}
           className={`shrink-0 rounded-full border px-2.5 py-1.5 text-[10px] font-bold tracking-wide ${
             baseline.active ? 'border-sky-400 bg-sky-400/15 text-sky-300' : 'border-line bg-panel-2 text-slate-300'
@@ -479,7 +668,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
               setVideo((s) => s && { ...s, ...dims, frames: 1, frame: 0 })
               ensureDuration(v).then((d) => {
                 setVideo((s) => s && { ...s, frames: Math.max(1, Math.floor(d * s.fps)), frame: 0 })
-                runAuto(v, video.blob, leftHanded)
+                runAuto(v, video.blob, leftHanded, video.fixed)
               })
             }}
             onTimeUpdate={(e) => {
@@ -520,8 +709,10 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
             />
             <div className="pointer-events-none absolute inset-x-[22%] top-[8%] bottom-[8%] rounded-[40%_40%_12px_12px] border-2 border-dashed border-white/35" />
             <div className="pointer-events-none absolute bottom-[8%] left-1/2 h-3 w-3 -translate-x-1/2 translate-y-1/2 rounded-full border-2 border-neon" />
+            {level && <LevelBadge roll={level.roll} pitch={level.pitch} />}
           </>
         )}
+        <video ref={sessionVideoRef} muted playsInline preload="auto" aria-hidden className="pointer-events-none absolute bottom-0 left-0 h-2 w-2 opacity-[0.01]" />
         {!video && !camOn && (
         <svg
           ref={svgRef}
@@ -583,14 +774,14 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
           <span key={c} className={`pointer-events-none absolute h-5 w-5 rounded-[3px] border-slate-400/50 ${c}`} />
         ))}
         <span className="pointer-events-none absolute top-5 left-6 flex items-center gap-1.5 rounded-full bg-black/40 px-2 py-0.5 text-[9px] font-bold tracking-wider text-slate-300">
-          <span className={`h-1.5 w-1.5 rounded-full ${video ? 'bg-sky-400' : 'bg-red-500'} ${playing || cam?.rec ? 'animate-pulse' : ''}`} />
-          {isRef ? 'REFERENCE · 21/7' : video ? 'VIDEO' : camOn ? (cam.rec ? 'REC' : 'CAMERA') : 'SIMULATED FEED'}
+          <span className={`h-1.5 w-1.5 rounded-full ${video ? 'bg-sky-400' : 'bg-red-500'} ${playing || cam?.rec || session.on ? 'animate-pulse' : ''}`} />
+          {isRef ? 'REFERENCE · 21/7' : video ? 'VIDEO' : camOn ? (session.on ? 'HANDS-FREE' : cam.rec ? 'REC' : 'CAMERA') : 'SIMULATED FEED'}
         </span>
         <span className="pointer-events-none absolute top-5 right-6 rounded bg-black/40 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
           {(video ? video.frame / video.fps : camOn ? cam.elapsed : clock).toFixed(camOn ? 1 : 3)}s
         </span>
         <span className="pointer-events-none absolute bottom-5 left-6 rounded bg-black/40 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-          {camOn ? 'LIVE' : `${Math.round(vfps)} FPS · Frame ${index + 1}/${count}`}
+          {camOn ? `LIVE · ${Math.round(cam.stream.getVideoTracks()[0]?.getSettings().frameRate ?? 30)} FPS` : `${Math.round(vfps)} FPS · Frame ${index + 1}/${count}`}
         </span>
         {markerAt(index) && (
           <span className={`pointer-events-none absolute right-6 bottom-5 rounded-full border border-current px-2 py-0.5 text-[10px] font-bold tracking-wider ${markerAt(index)!.text}`}>
@@ -651,12 +842,20 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
             const res = await fetch(`${import.meta.env.BASE_URL}test-swing.mp4`).catch(() => null)
             if (!res?.ok) return alert('Test video unavailable offline in the web version.')
             closeCamera()
-            openVideo(await res.blob(), REF_NAME)
+            openVideo(await res.blob(), REF_NAME, 'ref', { fixed: REF_EVENTS })
           }}
           className="rounded-full border border-line bg-panel-2 px-3 py-1.5 text-[11px] font-semibold tracking-wide text-slate-200"
         >
           ▶ TEST
         </button>
+        {video && videoTempo && (
+          <button
+            onClick={() => setCompare(true)}
+            className="rounded-full border border-line bg-panel-2 px-3 py-1.5 text-[11px] font-semibold tracking-wide text-slate-200"
+          >
+            ⇆ COMPARE
+          </button>
+        )}
         {(video || camOn) && (
           <button
             onClick={() => (video ? closeVideo() : closeCamera())}
@@ -688,6 +887,12 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
                 {summary.title} → <span className="text-neon">{summary.rec.id}</span>
               </div>
               <p className="text-xs leading-relaxed text-slate-300">{summary.why}</p>
+              {summary.ladder.length > 0 && (
+                <p className="text-xs leading-relaxed text-slate-400">
+                  <span className="font-semibold text-sky-300">Step-down plan: {summary.ladder.join(' → ')}.</span> Move to the next tempo
+                  once most swings at the current one grade On 3:1 and it feels easy, usually after a few sessions.
+                </p>
+              )}
               <div className="flex gap-2">
                 <button
                   onClick={() => onTarget(summary.rec.id)}
@@ -768,15 +973,57 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
 
       {/* Record controls / simulated swing presets */}
       {camOn ? (
-        <button
-          onClick={() => (cam.rec ? stopRecording() : startRecording())}
-          className={`flex h-[52px] w-full items-center justify-center gap-2 rounded-xl border text-sm font-bold tracking-wider ${
-            cam.rec ? 'border-red-400/70 bg-red-500/15 text-red-200' : 'border-red-400/50 bg-panel-2 text-slate-100'
-          }`}
-        >
-          <span className={`h-3.5 w-3.5 bg-red-500 ${cam.rec ? 'animate-pulse rounded-[3px]' : 'rounded-full'}`} />
-          {cam.rec ? (cam.stopping ? 'SAVING…' : `STOP · ${cam.elapsed.toFixed(1)}s`) : 'REC'}
-        </button>
+        <div className="space-y-2">
+          <div className="flex gap-2">
+            {!session.on && (
+              <button
+                onClick={() => (cam.rec ? stopRecording() : startRecording())}
+                className={`flex h-[52px] flex-1 items-center justify-center gap-2 rounded-xl border text-sm font-bold tracking-wider ${
+                  cam.rec ? 'border-red-400/70 bg-red-500/15 text-red-200' : 'border-red-400/50 bg-panel-2 text-slate-100'
+                }`}
+              >
+                <span className={`h-3.5 w-3.5 bg-red-500 ${cam.rec ? 'animate-pulse rounded-[3px]' : 'rounded-full'}`} />
+                {cam.rec ? (cam.stopping ? 'SAVING…' : `STOP · ${cam.elapsed.toFixed(1)}s`) : 'REC'}
+              </button>
+            )}
+            {!cam.rec && (
+              <button
+                onClick={() => (session.on ? stopSession() : startSession())}
+                disabled={!session.on && !cam.stream.getAudioTracks().length}
+                className={`flex h-[52px] flex-1 flex-col items-center justify-center rounded-xl border text-sm leading-tight font-bold tracking-wider disabled:opacity-40 ${
+                  session.on ? 'border-sky-400/70 bg-sky-400/15 text-sky-200' : 'border-sky-400/50 bg-panel-2 text-slate-100'
+                }`}
+              >
+                {session.on ? `■ STOP HANDS-FREE · ${session.clips.length}` : '∞ HANDS-FREE'}
+                <span className="text-[9px] font-semibold tracking-wide text-slate-400">
+                  {session.on ? 'listening for strikes' : cam.stream.getAudioTracks().length ? 'saves every swing' : 'needs the microphone'}
+                </span>
+              </button>
+            )}
+          </div>
+          {session.clips.length > 0 && (
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto">
+              {session.clips.map((c) => (
+                <button
+                  key={c.n}
+                  onClick={() => openSessionClip(c)}
+                  disabled={c.status === 'analyzing'}
+                  className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-bold tabular-nums ${
+                    c.status === 'analyzing'
+                      ? 'border-line text-slate-400'
+                      : c.status === 'failed'
+                        ? 'border-line text-slate-500'
+                        : c.ok
+                          ? 'border-neon/50 bg-emerald/10 text-neon'
+                          : 'border-amber/60 bg-amber/10 text-amber'
+                  }`}
+                >
+                  #{c.n} {c.status === 'analyzing' ? '…' : c.status === 'failed' ? 'no swing' : `${c.ratio!.toFixed(1)}:1`}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       ) : (
       <div className="grid grid-cols-3 gap-2">
         {SIM_PRESETS.map((p) => (
@@ -800,7 +1047,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
       {/* Measured tempo */}
       <div className="rounded-2xl border border-line bg-panel-2 px-3 py-2.5" aria-live="polite">
         <div className="grid grid-cols-3 text-center">
-          <Metric label="TEMPO RATIO" value={tempo ? `${(tempo.back / tempo.down).toFixed(2)}:1` : '-'} sub="target 3:1" tone={verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : undefined} />
+          <Metric label="TEMPO RATIO" value={tempo ? `${(tempo.back / tempo.down).toFixed(2)}:1` : '-'} sub={`target ${isRef ? 3 : want}:1`} tone={verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : undefined} />
           <Metric label="BACKSWING" value={tempo ? `${tempo.back.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.back * FPS)}f · ${isRef ? 'ref' : 'target'} ${grading.back}f` : `target ${grading.back}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
           <Metric label="DOWNSWING" value={tempo ? `${tempo.down.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.down * FPS)}f · ${isRef ? 'ref' : 'target'} ${grading.down}f` : `target ${grading.down}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
         </div>
@@ -869,6 +1116,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${m.bg}`} />
                 {m.tag[0] + m.tag.slice(1).toLowerCase()}
+                {unsure.includes(m.id) && <span className="text-amber" title="Unsure: check this frame">?</span>}
               </button>
             ))}
           </div>
@@ -879,7 +1127,10 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
                 onClick={() => setMarks((s) => ({ ...s, [m.id]: (index + 0.5) / vfps }))}
                 className={`rounded-xl border border-line bg-panel-2 py-1.5 text-center leading-tight ${m.text}`}
               >
-                <div className="text-[10px] font-bold tracking-wider">SET {m.tag}</div>
+                <div className="text-[10px] font-bold tracking-wider">
+                  SET {m.tag}
+                  {unsure.includes(m.id) && <span className="text-amber"> ?</span>}
+                </div>
                 <div className="text-[10px] text-slate-400 tabular-nums">
                   {marks[m.id] === null ? 'not set' : `f${frameOf(marks[m.id]!) + 1} · ${ms(marks[m.id]!)}`}
                 </div>
@@ -952,6 +1203,15 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
         </>
       )}
 
+      {compare && video && videoTempo && (
+        <CompareView
+          a={{ label: isRef ? 'Reference 21/7' : video.name, blob: video.blob, events: marks as Events, entryId: video.entryId }}
+          want={want}
+          mode={mode}
+          onClose={() => setCompare(false)}
+        />
+      )}
+
       <Sheet open={!!card && !!checks} onClose={() => setCard(null)} title={card ? CHECK_NAMES[card] : ''}>
         {card && checks && <CoachCard id={card} check={checks[card]} label={sourceLabel} />}
       </Sheet>
@@ -996,6 +1256,22 @@ function Metric({ label, value, sub, tone }: { label: string; value: string; sub
       <div className="text-[9px] font-semibold tracking-wider text-slate-500">{label}</div>
       <div className={`text-lg leading-tight font-extrabold tabular-nums ${tone ?? 'text-slate-100'}`}>{value}</div>
       <div className="h-[15px] text-[10px] text-slate-500 tabular-nums">{sub}</div>
+    </div>
+  )
+}
+
+function LevelBadge({ roll, pitch }: { roll: number; pitch: number }) {
+  const ok = Math.abs(roll) <= 2 && Math.abs(pitch) <= 8
+  const hint = Math.abs(roll) > 2 ? `tilted ${Math.abs(roll).toFixed(0)}°` : Math.abs(pitch) > 8 ? `lean ${pitch > 0 ? 'back' : 'forward'} ${Math.abs(pitch).toFixed(0)}°` : 'level'
+  return (
+    <div className={`pointer-events-none absolute top-12 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/50 px-2.5 py-1 text-[10px] font-bold ${ok ? 'text-neon' : 'text-amber'}`}>
+      <span className="relative h-3 w-14 rounded-full border border-current/60">
+        <span
+          className="absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current"
+          style={{ left: `${50 + Math.max(-45, Math.min(45, roll * 4.5))}%` }}
+        />
+      </span>
+      {ok ? 'PHONE LEVEL' : hint}
     </div>
   )
 }

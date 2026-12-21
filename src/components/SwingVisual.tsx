@@ -50,6 +50,7 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   const ballGlowRef = useRef<SVGCircleElement>(null)
   const topRingRef = useRef<SVGCircleElement>(null)
   const topDotRef = useRef<SVGCircleElement>(null)
+  const countRef = useRef<HTMLDivElement>(null)
   const onPhaseRef = useRef(onPhase)
   onPhaseRef.current = onPhase
 
@@ -120,9 +121,24 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       }
     }
 
+    let lastCount = ''
+    const renderCount = () => {
+      const el = countRef.current
+      if (!el) return
+      const c = engine.countFrame()
+      const text = c ? String(c.n) : ''
+      if (text !== lastCount) el.textContent = lastCount = text
+      if (c) {
+        const p = Math.min(1, c.t / 0.35)
+        el.style.opacity = String(1 - 0.75 * p)
+        el.style.transform = `scale(${1.25 - 0.25 * p})`
+      }
+    }
+
     const loop = () => {
       engine.pump()
       render(engine.frame())
+      renderCount()
       raf = requestAnimationFrame(loop)
     }
     raf = requestAnimationFrame(loop)
@@ -133,6 +149,12 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
   const sprite = <image href={spriteUrl} width={CELL_W * FRAMES} height={CELL_H} />
 
   return (
+    <div className="relative h-full w-full">
+    <div
+      ref={countRef}
+      aria-hidden
+      className="pointer-events-none absolute top-[6%] left-1/2 -ml-8 w-16 text-center text-6xl font-extrabold text-sky-300 tabular-nums drop-shadow-[0_0_14px_rgba(56,189,248,0.7)]"
+    />
     <svg
       viewBox="0 0 396 400"
       className="h-full w-full select-none"
@@ -186,5 +208,6 @@ export function SwingVisual({ engine, mode, leftHanded, onPhase }: Props) {
       <circle ref={impactRef} cx={bx} cy={by} r="8" fill="none" stroke="#A7F3D0" strokeWidth="2.5" opacity="0" />
       <circle cx={bx} cy={by} r="5" fill="#F8FAFC" />
     </svg>
+    </div>
   )
 }

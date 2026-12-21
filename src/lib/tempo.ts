@@ -18,11 +18,13 @@ export const PRESETS: Record<Mode, Preset[]> = {
     { id: '21/7', back: 21, down: 7 },
     { id: '24/8', back: 24, down: 8 },
     { id: '27/9', back: 27, down: 9 },
+    { id: '30/10', back: 30, down: 10 },
   ],
   short: [
     { id: '14/7', back: 14, down: 7 },
     { id: '16/8', back: 16, down: 8 },
     { id: '18/9', back: 18, down: 9 },
+    { id: '20/10', back: 20, down: 10 },
   ],
 }
 

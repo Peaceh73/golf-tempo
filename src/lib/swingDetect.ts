@@ -14,8 +14,12 @@ export interface SwingEvents {
   impactFrom: 'sound' | 'motion'
 }
 
+export type SwingMark = 'start' | 'top' | 'impact'
+
 export interface SwingResult {
   events: SwingEvents
+  /** Points the tracker is unsure about (gaps in tracking, impact without a strike sound, long pause at the top). */
+  unsure: SwingMark[]
   back: number
   down: number
   ratio: number
@@ -96,6 +100,7 @@ export function detectSwing(
   samples: PoseSample[],
   strikes: number[],
   leftHanded: boolean,
+  short = false,
 ): SwingResult | DetectError {
   const r = rows(samples)
   if (r.length < 12) return 'no-body'
@@ -121,6 +126,105 @@ export function detectSwing(
     const out: number[] = []
     for (let i = 0; i < n; i++) if (ts[i] >= t0 && ts[i] <= t1) out.push(i)
     return out
+  }
+
+  /** True when tracking has a hole (lost body or dropped frames) around t. */
+  const holeNear = (t: number) => {
+    const w = idxIn(t - 0.12, t + 0.12)
+    if (w.length < 2) return true
+    const near = idxIn(t - 0.4, t + 0.4)
+    const step = median(near.slice(1).map((i) => ts[i] - ts[i - 1]))
+    return Math.max(ts[w[0]] - (t - 0.12), t + 0.12 - ts[w[w.length - 1]], ...w.slice(1).map((i) => ts[i] - ts[i - 1])) > 2.6 * step
+  }
+
+  const finish = (tStart: number, tTop: number, tImpact: number, impactFrom: SwingEvents['impactFrom'], ax: number, ay: number, topPause = 0): SwingResult => {
+    const back = tTop - tStart
+    const down = tImpact - tTop
+    const unsure: SwingMark[] = []
+    if (holeNear(tStart)) unsure.push('start')
+    if (holeNear(tTop) || topPause > 0.3) unsure.push('top')
+    if (impactFrom === 'motion' || holeNear(tImpact)) unsure.push('impact')
+    // Body checks (face-on only).
+    const addr = idxIn(tStart - 0.3, tStart)
+    const pick = (f: (x: Row) => number) => median(addr.map((i) => f(r[i])))
+    const faceOn = pick((x) => x.shoulderW) / L > 0.45
+    const dir = leftHanded ? -1 : 1
+    const toCm = (px: number) => (px / L) * TORSO_CM
+    const head0 = { x: pick((x) => x.headX), y: pick((x) => x.headY) }
+    // The lead hip is the one further toward the target at address.
+    const leadKey: 'lHipX' | 'rHipX' = pick((x) => x.lHipX) * dir > pick((x) => x.rHipX) * dir ? 'lHipX' : 'rHipX'
+    const hip0 = pick((x) => x[leadKey])
+    const headX = r.map((x) => x.headX)
+    let worst = 0
+    for (const i of idxIn(tStart, tImpact)) {
+      const d = (headX[i] - head0.x) * dir
+      if (Math.abs(d) > Math.abs(worst)) worst = d
+    }
+    const hipShift = (at(ts, r.map((x) => x[leadKey]), tImpact) - hip0) * dir
+    const handsLead = (at(ts, r.map((x) => x.hx), tImpact) - ax) * dir
+    const checks: Checks | null = faceOn && !short
+      ? {
+          head: { ok: Math.abs(toCm(worst)) <= HEAD_TOL_CM, cm: toCm(worst) },
+          hips: { ok: toCm(hipShift) >= HIP_NEED_CM, cm: toCm(hipShift) },
+          hands: { ok: toCm(handsLead) >= HANDS_NEED_CM, cm: toCm(handsLead) },
+        }
+      : null
+
+    return {
+      events: { start: tStart, top: tTop, impact: tImpact, impactFrom },
+      unsure,
+      back,
+      down,
+      ratio: back / down,
+      faceOn,
+      checks,
+      ref: {
+        head: { ...head0, r: 0.22 * L },
+        hipX: hip0 + dir * 0.1 * L,
+        hipY: pick((x) => x.hipY),
+        hands: { x: ax, y: ay },
+        torso: L,
+      },
+      path: idxIn(tStart - 0.05, tImpact + 0.05).map((i) => ({ t: ts[i], x: hx[i], y: hy[i] })),
+    }
+  }
+
+  if (short) {
+    // Chips and putts: hands move back and return to the ball, often without rising much.
+    let fastest = 0
+    for (let i = 0; i < n; i++) if (speed[i] > speed[fastest]) fastest = i
+    const impacts: [number, SwingEvents['impactFrom']][] = strikes.length ? strikes.map((s) => [s, 'sound']) : [[ts[fastest], 'motion']]
+    for (const [tImpact, impactFrom] of impacts) {
+      const win = idxIn(tImpact - 2.2, tImpact - 0.08)
+      if (win.length < 4) continue
+      const ix = at(ts, hx, tImpact)
+      const iy = at(ts, hy, tImpact)
+      const dist = (i: number) => Math.hypot(hx[i] - ix, hy[i] - iy) / L
+      let top = win[0]
+      for (const i of win) if (dist(i) >= dist(top)) top = i
+      const reach = dist(top)
+      if (reach < 0.12) continue
+      let a = top
+      while (a > 1 && !(speed[a] < 0.3 && speed[a - 1] < 0.3)) a--
+      const still = idxIn(ts[a] - 0.25, ts[a])
+      const ax = median(still.map((i) => hx[i]))
+      const ay = median(still.map((i) => hy[i]))
+      const away = (i: number) => Math.hypot(hx[i] - ax, hy[i] - ay) / L
+      const cross = (thr: number) => {
+        let s = a
+        while (s < top && away(s) < thr) s++
+        return s > a ? ts[s - 1] + ((ts[s] - ts[s - 1]) * (thr - away(s - 1))) / (away(s) - away(s - 1) || 1) : ts[s]
+      }
+      const t1 = cross(0.1 * reach)
+      const t2 = cross(0.3 * reach)
+      const tStart = Math.max(ts[a], t1 - (t2 - t1) / 2)
+      const tTop = ts[top]
+      const back = tTop - tStart
+      const down = tImpact - tTop
+      if (back < 0.2 || back > 2.5 || down < 0.08 || down > 1.2) continue
+      return finish(tStart, tTop, tImpact, impactFrom, ax, ay)
+    }
+    return 'no-swing'
   }
 
   // The downswing is the fastest downward hand motion in the clip.
@@ -182,49 +286,7 @@ export function detectSwing(
     const back = tTop - tStart
     const down = tImpact - tTop
     if (back < 0.3 || back > 3 || down < 0.1 || down > 1) continue
-
-    // Body checks (face-on only).
-    const addr = idxIn(tStart - 0.3, tStart)
-    const pick = (f: (x: Row) => number) => median(addr.map((i) => f(r[i])))
-    const faceOn = pick((x) => x.shoulderW) / L > 0.45
-    const dir = leftHanded ? -1 : 1
-    const toCm = (px: number) => (px / L) * TORSO_CM
-    const head0 = { x: pick((x) => x.headX), y: pick((x) => x.headY) }
-    // The lead hip is the one further toward the target at address.
-    const leadKey: 'lHipX' | 'rHipX' = pick((x) => x.lHipX) * dir > pick((x) => x.rHipX) * dir ? 'lHipX' : 'rHipX'
-    const hip0 = pick((x) => x[leadKey])
-    const headX = r.map((x) => x.headX)
-    let worst = 0
-    for (const i of idxIn(tStart, tImpact)) {
-      const d = (headX[i] - head0.x) * dir
-      if (Math.abs(d) > Math.abs(worst)) worst = d
-    }
-    const hipShift = (at(ts, r.map((x) => x[leadKey]), tImpact) - hip0) * dir
-    const handsLead = (at(ts, r.map((x) => x.hx), tImpact) - ax) * dir
-    const checks: Checks | null = faceOn
-      ? {
-          head: { ok: Math.abs(toCm(worst)) <= HEAD_TOL_CM, cm: toCm(worst) },
-          hips: { ok: toCm(hipShift) >= HIP_NEED_CM, cm: toCm(hipShift) },
-          hands: { ok: toCm(handsLead) >= HANDS_NEED_CM, cm: toCm(handsLead) },
-        }
-      : null
-
-    return {
-      events: { start: tStart, top: tTop, impact: tImpact, impactFrom },
-      back,
-      down,
-      ratio: back / down,
-      faceOn,
-      checks,
-      ref: {
-        head: { ...head0, r: 0.22 * L },
-        hipX: hip0 + dir * 0.1 * L,
-        hipY: pick((x) => x.hipY),
-        hands: { x: ax, y: ay },
-        torso: L,
-      },
-      path: idxIn(tStart - 0.05, tImpact + 0.05).map((i) => ({ t: ts[i], x: hx[i], y: hy[i] })),
-    }
+    return finish(tStart, tTop, tImpact, impactFrom, ax, ay, ts[a1] - ts[top])
   }
   return 'no-swing'
 }

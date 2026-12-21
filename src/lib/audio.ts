@@ -28,7 +28,16 @@ interface Cycle {
   back: number
   down: number
   total: number
+  /** Count-in beats before `start`, one backswing-length apart. */
+  count: number
   nodes: AudioScheduledSourceNode[]
+}
+
+export interface CountFrame {
+  /** 1-based count number now showing. */
+  n: number
+  /** Seconds since that count sounded. */
+  t: number
 }
 
 export interface CycleFrame {
@@ -49,6 +58,7 @@ const VOICE_FILES: Record<Cue, { url: string; anchor: number }> = {
   top: { url: 'voice/set.wav', anchor: 0.08 },
   impact: { url: 'voice/hit.wav', anchor: 0.03 },
 }
+const COUNT_FILES = ['one', 'two', 'three', 'four'].map((w) => ({ url: `voice/${w}.wav`, anchor: 0.01 }))
 
 export class TempoEngine {
   private ctx: AudioContext | null = null
@@ -57,6 +67,8 @@ export class TempoEngine {
   private nextStart = 0
   private clock: ConstantSourceNode | null = null
   private voice: Partial<Record<Cue, VoiceClip>> = {}
+  private counts: VoiceClip[] = []
+  private cycleNo = 0
   private voiceLoading: Promise<void> | null = null
 
   running = false
@@ -65,6 +77,10 @@ export class TempoEngine {
   sound: SoundId = 'beep'
   volume = 0.9
   muted = false
+  /** Count-in beats before each swing (0 = off). */
+  countIn = 0
+  /** Play the swing tones on every Nth swing only (count-in and visuals still run). */
+  toneEvery = 1
   onFinished: (() => void) | null = null
   /** Seconds the visuals lag the audio clock (Bluetooth output compensation). */
   visualDelay = 0
@@ -102,7 +118,8 @@ export class TempoEngine {
     if (this.sound === 'voice') await this.loadVoice()
     this.cancelAll()
     this.running = true
-    this.nextStart = ctx.currentTime + FIRST_START_DELAY
+    this.cycleNo = 0
+    this.nextStart = ctx.currentTime + FIRST_START_DELAY + this.lead()
     this.pump()
   }
 
@@ -119,6 +136,18 @@ export class TempoEngine {
   setLoop(sec: number | null) {
     this.loopSec = sec
     this.reschedule(true)
+  }
+
+  setPractice(countIn: number, toneEvery: number) {
+    if (countIn === this.countIn && toneEvery === this.toneEvery) return
+    this.countIn = countIn
+    this.toneEvery = Math.max(1, toneEvery)
+    this.reschedule(true)
+  }
+
+  /** Count-in lead before a swing's start tone (seconds). */
+  private lead() {
+    return this.countIn * swingSeconds(this.tempo).back
   }
 
   async setSound(s: SoundId) {
@@ -194,6 +223,19 @@ export class TempoEngine {
     this.playCue(cue, cue === 'start' && this.sound === 'voice' ? at + (this.voice.start?.anchor ?? 0) : at)
   }
 
+  /** Count-in beat on screen, or null outside a count-in. */
+  countFrame(): CountFrame | null {
+    if (this.step || !this.ctx) return null
+    const now = this.now() - this.visualDelay
+    for (const c of this.cycles) {
+      if (!c.count || now >= c.start) continue
+      const k = Math.floor((now - c.start) / c.back) // -count … -1
+      if (k < -c.count) continue
+      return { n: 5 + k, t: now - (c.start + k * c.back) }
+    }
+    return null
+  }
+
   /** Current cycle position for the visual loop, or null when at address. */
   frame(): CycleFrame | null {
     if (this.step) return this.step
@@ -216,7 +258,7 @@ export class TempoEngine {
     const now = ctx.currentTime
     this.cycles = this.cycles.filter((c) => c.start + c.total + 1 > now)
 
-    while (this.running && this.nextStart < now + LOOKAHEAD_SEC) {
+    while (this.running && this.nextStart - this.lead() < now + LOOKAHEAD_SEC) {
       const single = this.loopSec === null
       if (single && this.cycles.length > 0) break
       this.scheduleCycle(this.nextStart)
@@ -234,13 +276,13 @@ export class TempoEngine {
       }
       this.armClock(end)
     } else {
-      this.armClock(this.nextStart - LOOKAHEAD_SEC + 0.01)
+      this.armClock(this.nextStart - this.lead() - LOOKAHEAD_SEC + 0.01)
     }
   }
 
   private period() {
     const { total } = swingSeconds(this.tempo)
-    return Math.max(this.loopSec ?? 0, total + MIN_REST_SEC)
+    return Math.max(this.loopSec ?? 0, total + MIN_REST_SEC + this.lead())
   }
 
   /** Audio-clock callback: a silent source whose `ended` event fires at `when`. Keeps looping while the tab is hidden. */
@@ -269,12 +311,12 @@ export class TempoEngine {
 
   private scheduleCycle(start: number) {
     const { back, down, total } = swingSeconds(this.tempo)
-    const nodes = [
-      ...this.playCue('start', start),
-      ...this.playCue('top', start + back),
-      ...this.playCue('impact', start + back + down),
-    ]
-    this.cycles.push({ start, back, down, total, nodes })
+    const count = this.countIn
+    const nodes: AudioScheduledSourceNode[] = []
+    for (let i = 0; i < count; i++) nodes.push(...this.countCue(i + 5 - count, start - (count - i) * back))
+    if (this.cycleNo++ % this.toneEvery === 0)
+      nodes.push(...this.playCue('start', start), ...this.playCue('top', start + back), ...this.playCue('impact', start + back + down))
+    this.cycles.push({ start, back, down, total, count, nodes })
   }
 
   private reschedule(changedPeriod: boolean) {
@@ -288,7 +330,8 @@ export class TempoEngine {
     if (future.length) this.nextStart = future[0].start
     if (changedPeriod) {
       const last = this.cycles[this.cycles.length - 1]
-      this.nextStart = last ? Math.max(last.start + this.period(), now + FIRST_START_DELAY) : now + FIRST_START_DELAY
+      const first = now + FIRST_START_DELAY + this.lead()
+      this.nextStart = last ? Math.max(last.start + this.period(), first) : first
     }
     this.pump()
   }
@@ -321,14 +364,14 @@ export class TempoEngine {
     if (!this.voiceLoading) {
       const ctx = this.ctx!
       const base = import.meta.env.BASE_URL
-      this.voiceLoading = Promise.all(
-        (Object.keys(VOICE_FILES) as Cue[]).map(async (cue) => {
-          const { url, anchor } = VOICE_FILES[cue]
-          const res = await fetch(base + url)
-          const buffer = await ctx.decodeAudioData(await res.arrayBuffer())
-          this.voice[cue] = { buffer, anchor }
-        }),
-      ).then(
+      const load = async ({ url, anchor }: { url: string; anchor: number }) => {
+        const res = await fetch(base + url)
+        return { buffer: await ctx.decodeAudioData(await res.arrayBuffer()), anchor }
+      }
+      this.voiceLoading = Promise.all([
+        ...(Object.keys(VOICE_FILES) as Cue[]).map(async (cue) => void (this.voice[cue] = await load(VOICE_FILES[cue]))),
+        ...COUNT_FILES.map(async (f, i) => void (this.counts[i] = await load(f))),
+      ]).then(
         () => undefined,
         (e) => {
           console.warn('Voice cues unavailable, falling back to beeps', e)
@@ -343,6 +386,32 @@ export class TempoEngine {
     if (this.sound === 'voice' && this.voice[cue]) return this.voiceCue(cue, when)
     if (this.sound === 'wood') return this.woodCue(cue, when)
     return this.beepCue(cue, when)
+  }
+
+  /** Count-in beat `n` (1–4): spoken number with Voice Cues, otherwise a soft tick (accent on 4). */
+  private countCue(n: number, when: number): AudioScheduledSourceNode[] {
+    const ctx = this.ctx!
+    const clip = this.sound === 'voice' ? this.counts[n - 1] : undefined
+    if (clip) {
+      const src = ctx.createBufferSource()
+      src.buffer = clip.buffer
+      const g = ctx.createGain()
+      g.gain.value = 0.75
+      src.connect(g).connect(this.master!)
+      src.start(Math.max(ctx.currentTime, when - clip.anchor))
+      return [src]
+    }
+    const osc = ctx.createOscillator()
+    const env = ctx.createGain()
+    osc.type = 'sine'
+    osc.frequency.setValueAtTime(n === 4 ? 1320 : 1050, when)
+    env.gain.setValueAtTime(0, when)
+    env.gain.linearRampToValueAtTime(n === 4 ? 0.4 : 0.28, when + 0.002)
+    env.gain.exponentialRampToValueAtTime(0.0001, when + 0.05)
+    osc.connect(env).connect(this.master!)
+    osc.start(when)
+    osc.stop(when + 0.07)
+    return [osc]
   }
 
   private beepCue(cue: Cue, when: number) {
