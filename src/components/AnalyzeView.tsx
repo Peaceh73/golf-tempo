@@ -37,6 +37,9 @@ const WARN = '#F59E0B'
 const BAD = '#F87171'
 const IDLE = '#94A3B8'
 type Marker = 'start' | 'top' | 'impact'
+const REF_NAME = 'Reference swing · 21/7 (face-on)'
+const REF_TEMPO: Tempo = { back: 21, down: 7 }
+
 const MARKERS: { id: Marker; tag: string; text: string; bg: string }[] = [
   { id: 'start', tag: 'START', text: 'text-sky-300', bg: 'bg-sky-400' },
   { id: 'top', tag: 'TOP', text: 'text-amber', bg: 'bg-amber' },
@@ -384,7 +387,10 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
       ? { back: marks.top - marks.start, down: marks.impact - marks.top }
       : null
   const tempo = video ? videoTempo : result && { back: result.back, down: result.down }
-  const verdict = tempo && gradeTempo(tempo.back, tempo.down, target)
+  // The bundled test clip is a 21/7 tour reference: grade it against 21/7 without touching the user's target.
+  const isRef = video?.name === REF_NAME
+  const grading = isRef ? REF_TEMPO : target
+  const verdict = tempo && gradeTempo(tempo.back, tempo.down, grading)
 
   // Baseline: count measured swings with the metronome off, then recommend a preset.
   const swingKey = tempo ? `${tempo.back.toFixed(4)}/${tempo.down.toFixed(4)}` : null
@@ -578,7 +584,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
         ))}
         <span className="pointer-events-none absolute top-5 left-6 flex items-center gap-1.5 rounded-full bg-black/40 px-2 py-0.5 text-[9px] font-bold tracking-wider text-slate-300">
           <span className={`h-1.5 w-1.5 rounded-full ${video ? 'bg-sky-400' : 'bg-red-500'} ${playing || cam?.rec ? 'animate-pulse' : ''}`} />
-          {video ? 'VIDEO' : camOn ? (cam.rec ? 'REC' : 'CAMERA') : 'SIMULATED FEED'}
+          {isRef ? 'REFERENCE · 21/7' : video ? 'VIDEO' : camOn ? (cam.rec ? 'REC' : 'CAMERA') : 'SIMULATED FEED'}
         </span>
         <span className="pointer-events-none absolute top-5 right-6 rounded bg-black/40 px-1.5 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
           {(video ? video.frame / video.fps : camOn ? cam.elapsed : clock).toFixed(camOn ? 1 : 3)}s
@@ -645,7 +651,7 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
             const res = await fetch(`${import.meta.env.BASE_URL}test-swing.mp4`).catch(() => null)
             if (!res?.ok) return alert('Test video unavailable offline in the web version.')
             closeCamera()
-            openVideo(await res.blob(), 'Test swing (face-on)')
+            openVideo(await res.blob(), REF_NAME)
           }}
           className="rounded-full border border-line bg-panel-2 px-3 py-1.5 text-[11px] font-semibold tracking-wide text-slate-200"
         >
@@ -795,8 +801,8 @@ export function AnalyzeView({ leftHanded, targetId, target, custom, onTarget }: 
       <div className="rounded-2xl border border-line bg-panel-2 px-3 py-2.5" aria-live="polite">
         <div className="grid grid-cols-3 text-center">
           <Metric label="TEMPO RATIO" value={tempo ? `${(tempo.back / tempo.down).toFixed(2)}:1` : '-'} sub="target 3:1" tone={verdict ? (verdict.ok ? 'text-neon' : 'text-amber') : undefined} />
-          <Metric label="BACKSWING" value={tempo ? `${tempo.back.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.back * FPS)}f · target ${target.back}f` : `target ${target.back}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
-          <Metric label="DOWNSWING" value={tempo ? `${tempo.down.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.down * FPS)}f · target ${target.down}f` : `target ${target.down}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
+          <Metric label="BACKSWING" value={tempo ? `${tempo.back.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.back * FPS)}f · ${isRef ? 'ref' : 'target'} ${grading.back}f` : `target ${grading.back}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
+          <Metric label="DOWNSWING" value={tempo ? `${tempo.down.toFixed(3)}s` : '-'} sub={tempo ? `${Math.round(tempo.down * FPS)}f · ${isRef ? 'ref' : 'target'} ${grading.down}f` : `target ${grading.down}f`} tone={verdict && !verdict.paceOk ? 'text-slate-300' : undefined} />
         </div>
         <div className={`mt-1.5 truncate text-center text-[11px] font-semibold ${verdict && !analyzing ? (verdict.ok ? 'text-neon' : 'text-amber') : 'text-slate-500'}`}>
           {statusText}
